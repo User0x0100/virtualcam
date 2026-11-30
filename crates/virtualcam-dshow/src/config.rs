@@ -62,9 +62,10 @@ impl CameraConfig {
         pixels
             .flat_map(|pixel| {
                 rates.iter().map(move |rate| {
-                    if pixel == base.pixel_format {
-                        // Keep the current format's colorimetry at every rate.
-                        VideoFormat { frame_rate: *rate, ..base }
+                    let same_yuv_depth = (pixel == PixelFormat::P010) == (base.pixel_format == PixelFormat::P010);
+                    if pixel == base.pixel_format || (pixel.is_yuv() && base.pixel_format.is_yuv() && same_yuv_depth) {
+                        // Preserve the active colorimetry across same-depth YUV formats.
+                        VideoFormat::new(pixel, base.width, base.height, *rate).with_color(base.color)
                     } else {
                         VideoFormat::new(pixel, base.width, base.height, *rate)
                     }
@@ -72,5 +73,32 @@ impl CameraConfig {
             })
             .filter(|format| format.validate().is_ok())
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use virtualcam_protocol::ColorSpace;
+
+    use super::*;
+
+    #[test]
+    fn offered_formats_preserve_yuv_colorimetry_and_keep_rgb_srgb() {
+        let config = CameraConfig {
+            id: CameraId::from_u128(0),
+            name: "Test".into(),
+            default_format: None,
+            pixel_formats: vec![PixelFormat::Yuy2, PixelFormat::I420, PixelFormat::P010, PixelFormat::Rgb24, PixelFormat::Bgra32],
+            frame_rates: vec![FrameRate::fps(60)],
+        };
+        let base = VideoFormat::new(PixelFormat::Nv12, 1280, 720, FrameRate::fps(30)).with_color(ColorSpace::BT709_FULL);
+        let offered = config.offered(base);
+        let color_of = |pixel| offered.iter().find(|f| f.pixel_format == pixel).expect("offered").color;
+        assert_eq!(color_of(PixelFormat::Nv12), ColorSpace::BT709_FULL);
+        assert_eq!(color_of(PixelFormat::Yuy2), ColorSpace::BT709_FULL);
+        assert_eq!(color_of(PixelFormat::I420), ColorSpace::BT709_FULL);
+        assert_eq!(color_of(PixelFormat::P010), ColorSpace::BT2020);
+        assert_eq!(color_of(PixelFormat::Rgb24), ColorSpace::SRGB);
+        assert_eq!(color_of(PixelFormat::Bgra32), ColorSpace::SRGB);
     }
 }

@@ -7,7 +7,7 @@
 
 use core::ffi::c_void;
 
-use virtualcam_protocol::dshow::{DshowNames, DshowRequest, REQUEST_STATE_CONNECTED, REQUEST_STATE_NONE};
+use virtualcam_protocol::dshow::{DshowNames, DshowRequest, REQUEST_FLAG_COLOR_SIGNALED, REQUEST_STATE_CONNECTED, REQUEST_STATE_NONE};
 use virtualcam_protocol::{VideoFormat, WireVideoFormat};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, INVALID_HANDLE_VALUE};
 use windows::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_ALL_ACCESS, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, PAGE_READWRITE, UnmapViewOfFile};
@@ -56,15 +56,16 @@ impl ConsumerLease {
     }
 
     /// Publishes the connected graph's format.
-    pub(crate) fn publish(&mut self, format: &VideoFormat) {
+    pub(crate) fn publish(&mut self, format: &VideoFormat, color_signaled: bool) {
         if let Ok(wire) = format.to_wire() {
-            self.write(REQUEST_STATE_CONNECTED, wire);
+            let flags = if color_signaled { REQUEST_FLAG_COLOR_SIGNALED } else { 0 };
+            self.write(REQUEST_STATE_CONNECTED, wire, flags);
         }
     }
 
-    fn write(&mut self, state: u32, format: WireVideoFormat) {
+    fn write(&mut self, state: u32, format: WireVideoFormat, flags: u32) {
         // SAFETY: Trivial process query.
-        let record = DshowRequest::new(state, format, unsafe { GetCurrentProcessId() });
+        let record = DshowRequest::new(state, format, unsafe { GetCurrentProcessId() }).with_flags(flags);
         // SAFETY: Live, aligned view; the lease makes us the only writer.
         unsafe { DshowRequest::publish(self.view, &record) };
     }
@@ -72,7 +73,7 @@ impl ConsumerLease {
 
 impl Drop for ConsumerLease {
     fn drop(&mut self) {
-        self.write(REQUEST_STATE_NONE, WireVideoFormat::default());
+        self.write(REQUEST_STATE_NONE, WireVideoFormat::default(), 0);
         // SAFETY: Base address returned by MapViewOfFile, unmapped once.
         let _ = unsafe { UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: self.view.cast::<c_void>() }) };
     }

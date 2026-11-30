@@ -33,5 +33,6 @@ pub mod registry;
 pub mod ring;
 pub mod sync;
 
+pub use delivery::ConsumerNegotiation;
 pub use format::{ColorMatrix, ColorPrimaries, ColorRange, ColorSpace, FormatError, FrameLayout, FrameRate, PixelFormat, Plane, TransferFunction, ValidatedFormat, VideoFormat, WireVideoFormat};
 pub use id::{CameraId, ParseIdError};

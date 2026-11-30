@@ -3,7 +3,7 @@
 use core::mem::{ManuallyDrop, size_of};
 
 use virtualcam_protocol::dshow::guids;
-use virtualcam_protocol::{FrameLayout, FrameRate, PixelFormat, VideoFormat};
+use virtualcam_protocol::{ColorMatrix, ColorPrimaries, ColorRange, ColorSpace, FrameLayout, FrameRate, PixelFormat, TransferFunction, VideoFormat};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::BITMAPINFOHEADER;
 use windows::Win32::Media::DirectShow::{AMCONTROL_COLORINFO_PRESENT, AMCONTROL_USED};
@@ -21,7 +21,7 @@ pub(crate) enum Header {
 }
 
 /// Every header flavor, in enumeration preference order.
-pub(crate) const HEADERS: [Header; 2] = [Header::VideoInfo, Header::VideoInfo2];
+pub(crate) const HEADERS: [Header; 2] = [Header::VideoInfo2, Header::VideoInfo];
 
 /// Bytes per DIB row: DWORD-aligned for RGB, tight for YUV FourCCs.
 pub(crate) fn dib_pitch(format: PixelFormat, width: u32) -> usize {
@@ -216,6 +216,19 @@ fn control_flags(format: &VideoFormat) -> u32 {
     flags
 }
 
+fn parse_control_flags(flags: u32) -> Option<ColorSpace> {
+    let required = AMCONTROL_USED | AMCONTROL_COLORINFO_PRESENT;
+    if flags & required != required {
+        return None;
+    }
+    let range = ColorRange::from_code(((flags >> 12) & 0x7) as u8).unwrap_or_default();
+    let matrix = ColorMatrix::from_code(((flags >> 15) & 0x7) as u8).unwrap_or_default();
+    let primaries = ColorPrimaries::from_code(((flags >> 22) & 0x1F) as u8).unwrap_or_default();
+    let transfer = TransferFunction::from_code(((flags >> 27) & 0x1F) as u8).unwrap_or_default();
+    let color = ColorSpace { matrix, range, primaries, transfer };
+    (color != ColorSpace::default()).then_some(color)
+}
+
 /// A consumer-supplied media type decoded into our terms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Parsed {
@@ -226,6 +239,8 @@ pub(crate) struct Parsed {
     pub(crate) interval_100ns: i64,
     /// RGB rows are top-down (`biHeight < 0`).
     pub(crate) top_down: bool,
+    pub(crate) header: Header,
+    pub(crate) color: Option<ColorSpace>,
 }
 
 impl Parsed {
@@ -236,8 +251,9 @@ impl Parsed {
         self.pixel_format == wanted.pixel_format && self.width == wanted.width && self.height == wanted.height && (self.interval_100ns == 0 || (self.interval_100ns - interval).abs() <= 1)
     }
 
-    /// The format this type selects, keeping `base`'s colorimetry and using
-    /// its frame rate when the type leaves the interval unspecified.
+    /// The format this type selects, keeping `base`'s colorimetry when
+    /// compatible and using its frame rate when the type leaves the interval
+    /// unspecified.
     pub(crate) fn to_format(self, base: &VideoFormat) -> VideoFormat {
         let base_interval = base.frame_rate.interval_100ns().map_or(0, |v| v as i64);
         let frame_rate = if self.interval_100ns == 0 || (self.interval_100ns - base_interval).abs() <= 1 {
@@ -253,9 +269,25 @@ impl Parsed {
             base.frame_rate
         };
         let mut format = VideoFormat::new(self.pixel_format, self.width, self.height, frame_rate);
-        if base.pixel_format == self.pixel_format {
-            format.color = base.color;
+        if !self.pixel_format.is_yuv() {
+            format.color = ColorSpace::SRGB;
+            return format;
         }
+        let same_yuv_depth = (self.pixel_format == PixelFormat::P010) == (base.pixel_format == PixelFormat::P010);
+        let inherited = if base.pixel_format.is_yuv() && same_yuv_depth {
+            base.color
+        } else {
+            ColorSpace::default_for(self.pixel_format, self.height)
+        };
+        format.color = match self.color {
+            Some(explicit) => ColorSpace {
+                matrix: if explicit.matrix == ColorMatrix::Unspecified { inherited.matrix } else { explicit.matrix },
+                range: if explicit.range == ColorRange::Unspecified { inherited.range } else { explicit.range },
+                primaries: if explicit.primaries == ColorPrimaries::Unspecified { inherited.primaries } else { explicit.primaries },
+                transfer: if explicit.transfer == TransferFunction::Unspecified { inherited.transfer } else { explicit.transfer },
+            },
+            None => inherited,
+        };
         format
     }
 }
@@ -273,14 +305,16 @@ pub(crate) unsafe fn parse(mt: *const AM_MEDIA_TYPE) -> Option<Parsed> {
         return None;
     }
     let pixel_format = PixelFormat::from_dshow_subtype(mt.subtype.to_u128())?;
-    let (interval, bmi) = if mt.formattype == GUID::from_u128(guids::FORMAT_VIDEO_INFO) && mt.cbFormat as usize >= size_of::<VIDEOINFOHEADER>() {
+    let (interval, bmi, header, color) = if mt.formattype == GUID::from_u128(guids::FORMAT_VIDEO_INFO) && mt.cbFormat as usize >= size_of::<VIDEOINFOHEADER>() {
         // SAFETY: Size checked; unaligned read of the caller's block.
         let vih = unsafe { mt.pbFormat.cast::<VIDEOINFOHEADER>().read_unaligned() };
-        (vih.AvgTimePerFrame, vih.bmiHeader)
+        (vih.AvgTimePerFrame, vih.bmiHeader, Header::VideoInfo, None)
     } else if mt.formattype == GUID::from_u128(guids::FORMAT_VIDEO_INFO2) && mt.cbFormat as usize >= size_of::<VIDEOINFOHEADER2>() {
         // SAFETY: Size checked; unaligned read of the caller's block.
         let vih = unsafe { mt.pbFormat.cast::<VIDEOINFOHEADER2>().read_unaligned() };
-        (vih.AvgTimePerFrame, vih.bmiHeader)
+        // SAFETY: `dwControlFlags` is a plain `u32` field inside `VIDEOINFOHEADER2_0`.
+        let flags = unsafe { vih.Anonymous.dwControlFlags };
+        (vih.AvgTimePerFrame, vih.bmiHeader, Header::VideoInfo2, parse_control_flags(flags))
     } else {
         return None;
     };
@@ -296,6 +330,8 @@ pub(crate) unsafe fn parse(mt: *const AM_MEDIA_TYPE) -> Option<Parsed> {
         height,
         interval_100ns: interval,
         top_down: bmi.biHeight < 0 && !pixel_format.is_yuv(),
+        header,
+        color,
     })
 }
 
@@ -340,6 +376,44 @@ mod tests {
         assert_eq!((flags >> 15) & 0x7, 1, "BT.709 matrix");
         assert_eq!((flags >> 22) & 0x1F, 2, "BT.709 primaries");
         assert_eq!((flags >> 27) & 0x1F, 5, "BT.709 transfer");
+        for color in [
+            ColorSpace::BT601,
+            ColorSpace::BT709,
+            ColorSpace::BT709_FULL,
+            ColorSpace::SRGB,
+            ColorSpace::BT2020,
+            ColorSpace::BT2100_PQ,
+            ColorSpace::BT2100_HLG,
+        ] {
+            let built = VideoFormat::new(PixelFormat::Nv12, 1280, 720, FrameRate::fps(30)).with_color(color);
+            assert_eq!(parse_control_flags(control_flags(&built)), Some(color), "{color:?}");
+        }
+        assert_eq!(parse_control_flags(0), None);
+    }
+
+    #[test]
+    fn colorimetry_survives_video_info2_round_trip_and_cross_yuv_negotiation() {
+        let base = VideoFormat::new(PixelFormat::Nv12, 1280, 720, FrameRate::fps(60)).with_color(ColorSpace::BT709_FULL);
+        for (pixel, expected_color) in [
+            (PixelFormat::Yuy2, ColorSpace::BT709_FULL),
+            (PixelFormat::I420, ColorSpace::BT709_FULL),
+            (PixelFormat::Rgb24, ColorSpace::SRGB),
+            (PixelFormat::Bgra32, ColorSpace::SRGB),
+        ] {
+            let vih1 = MediaType::new(&VideoFormat::new(pixel, 1280, 720, FrameRate::fps(60)), Header::VideoInfo).expect("build");
+            // SAFETY: Valid owned media type.
+            let parsed_vih1 = unsafe { parse(&vih1.0) }.expect("parse");
+            assert_eq!(parsed_vih1.header, Header::VideoInfo);
+            assert_eq!(parsed_vih1.color, None);
+            assert_eq!(parsed_vih1.to_format(&base).color, expected_color);
+        }
+        let explicit = VideoFormat::new(PixelFormat::Yuy2, 1280, 720, FrameRate::fps(60)).with_color(ColorSpace::BT601);
+        let vih2 = MediaType::new(&explicit, Header::VideoInfo2).expect("build");
+        // SAFETY: Valid owned media type.
+        let parsed_vih2 = unsafe { parse(&vih2.0) }.expect("parse");
+        assert_eq!(parsed_vih2.header, Header::VideoInfo2);
+        assert_eq!(parsed_vih2.color, Some(ColorSpace::BT601));
+        assert_eq!(parsed_vih2.to_format(&base).color, ColorSpace::BT601);
     }
 
     #[test]

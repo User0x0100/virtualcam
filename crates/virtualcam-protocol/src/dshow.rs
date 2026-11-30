@@ -159,6 +159,8 @@ pub const REQUEST_VERSION: u32 = 1;
 pub const REQUEST_STATE_NONE: u32 = 0;
 /// A consumer graph is connected with `format`.
 pub const REQUEST_STATE_CONNECTED: u32 = 1;
+/// Consumer connected with an explicit colorimetry declaration (DirectShow `VIDEOINFOHEADER2`).
+pub const REQUEST_FLAG_COLOR_SIGNALED: u32 = 1 << 0;
 
 /// Consumer-to-producer request, guarded by its own sequence lock. Written
 /// only by the consumer-lease holder.
@@ -177,8 +179,10 @@ pub struct DshowRequest {
     pub format: WireVideoFormat,
     /// Consumer process id (diagnostics only).
     pub consumer_pid: u32,
+    /// `REQUEST_FLAG_*` bitmask (e.g. [`REQUEST_FLAG_COLOR_SIGNALED`]).
+    pub flags: u32,
     /// Must be zero.
-    pub reserved: [u32; 3],
+    pub reserved: [u32; 2],
 }
 
 const _: () = {
@@ -186,6 +190,7 @@ const _: () = {
     assert!(align_of::<DshowRequest>() == 64);
     assert!(offset_of!(DshowRequest, sequence) == 12);
     assert!(offset_of!(DshowRequest, format) == 16);
+    assert!(offset_of!(DshowRequest, flags) == 52);
 };
 
 impl DshowRequest {
@@ -201,8 +206,20 @@ impl DshowRequest {
             sequence: 0,
             format,
             consumer_pid,
-            reserved: [0; 3],
+            flags: 0,
+            reserved: [0; 2],
         }
+    }
+
+    /// Returns this record with the given `REQUEST_FLAG_*` bitmask.
+    pub const fn with_flags(mut self, flags: u32) -> Self {
+        self.flags = flags;
+        self
+    }
+
+    /// Reports whether the connected consumer explicitly signaled colorimetry.
+    pub const fn color_signaled(&self) -> bool {
+        self.flags & REQUEST_FLAG_COLOR_SIGNALED != 0
     }
 
     /// Publishes `record` under the sequence lock.
@@ -324,7 +341,7 @@ mod tests {
         // SAFETY: Live aligned local.
         assert_eq!(unsafe { DshowRequest::snapshot(&raw const request) }, None);
         let format = VideoFormat::new(PixelFormat::Yuy2, 640, 480, FrameRate::fps(30)).to_wire().expect("wire");
-        let record = DshowRequest::new(REQUEST_STATE_CONNECTED, format, 42);
+        let record = DshowRequest::new(REQUEST_STATE_CONNECTED, format, 42).with_flags(REQUEST_FLAG_COLOR_SIGNALED);
         // SAFETY: Live aligned local with a single writer.
         let snapshot = unsafe {
             DshowRequest::publish(&raw mut request, &record);
@@ -332,6 +349,7 @@ mod tests {
         }
         .expect("consistent");
         assert_eq!(snapshot.sequence, 2);
+        assert!(snapshot.color_signaled());
         assert_eq!(DshowRequest { sequence: 0, ..snapshot }, record);
     }
 

@@ -115,7 +115,8 @@ impl OutputPin_Impl {
         match OutputPin::decide_allocator(receiver, layout.size()) {
             Ok((input, allocator)) => {
                 let mut lease = lease.take().ok_or(windows_core::Error::from(E_UNEXPECTED))?;
-                lease.publish(&format);
+                let color_signaled = parsed.header == Header::VideoInfo2 && parsed.color.is_some();
+                lease.publish(&format, color_signaled);
                 self.shared.state().connection = Some(Connection {
                     peer: Agile(receiver.clone()),
                     input: Agile(input),
@@ -377,7 +378,7 @@ impl IAMStreamConfig_Impl for OutputPin_Impl {
             let connected = self.shared.state().connection.as_ref().map(|c| c.format);
             let formats = connected.map_or_else(|| self.shared.offered(), |format| vec![format]);
             let format = *usize::try_from(iindex).ok().and_then(|index| formats.get(index)).ok_or(windows_core::Error::from(E_INVALIDARG))?;
-            let mt = MediaType::new(&format, Header::VideoInfo).ok_or(windows_core::Error::from(E_UNEXPECTED))?;
+            let mt = MediaType::new(&format, Header::VideoInfo2).ok_or(windows_core::Error::from(E_UNEXPECTED))?;
             let size = SIZE {
                 cx: format.width as i32,
                 cy: format.height as i32,
@@ -385,7 +386,7 @@ impl IAMStreamConfig_Impl for OutputPin_Impl {
             let interval = format.frame_rate.interval_100ns().unwrap_or(0) as i64;
             let bits = (mt.0.lSampleSize as i64 * 8 * 10_000_000 / interval.max(1)).min(i64::from(i32::MAX)) as i32;
             let caps = VIDEO_STREAM_CONFIG_CAPS {
-                guid: GUID::from_u128(guids::FORMAT_VIDEO_INFO),
+                guid: GUID::from_u128(guids::FORMAT_VIDEO_INFO2),
                 InputSize: size,
                 MinCroppingSize: size,
                 MaxCroppingSize: size,

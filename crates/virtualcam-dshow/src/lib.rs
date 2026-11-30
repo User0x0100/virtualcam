@@ -102,7 +102,7 @@ pub extern "system" fn DllCanUnloadNow() -> HRESULT {
 #[cfg(test)]
 mod tests {
     use virtualcam_protocol::registry::{BACKEND_DIRECTSHOW, CAMERAS_KEY, values};
-    use virtualcam_protocol::{FrameRate, PixelFormat, VideoFormat};
+    use virtualcam_protocol::{ColorSpace, FrameRate, PixelFormat, VideoFormat};
     use windows::Win32::Media::DirectShow::{IAMStreamConfig, IBaseFilter, IPin, State_Paused, VFW_S_CANT_CUE, VIDEO_STREAM_CONFIG_CAPS};
     use windows::Win32::Media::KernelStreaming::IKsPropertySet;
     use windows::Win32::Media::MediaFoundation::AM_MEDIA_TYPE;
@@ -111,7 +111,7 @@ mod tests {
     use windows_core::PCWSTR;
 
     use super::*;
-    use crate::media_type::{MediaType, parse};
+    use crate::media_type::{Header, MediaType, parse};
     use crate::win::wide;
 
     struct Record(String);
@@ -156,7 +156,7 @@ mod tests {
         // SAFETY: Test thread joins the MTA.
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let id = virtualcam_protocol::CameraId::from_u128(0x7E57_0000_0000_4000_8000_0000_0000_0000 | u128::from(std::process::id()));
-        let format = VideoFormat::new(PixelFormat::Uyvy, 352, 288, FrameRate::fps(25));
+        let format = VideoFormat::new(PixelFormat::Uyvy, 352, 288, FrameRate::fps(25)).with_color(ColorSpace::BT709_FULL);
         let _record = write_record(id, format);
         let clsid = GUID::from_u128(id.to_u128());
 
@@ -195,6 +195,7 @@ mod tests {
             // SAFETY: `mt` is a valid heap media type we now own.
             let parsed = unsafe { parse(mt) }.expect("parse caps type");
             assert!(parsed.matches(&format));
+            assert_eq!((parsed.header, parsed.color), (Header::VideoInfo2, Some(ColorSpace::BT709_FULL)));
             assert_eq!(caps.MinFrameInterval, 400_000);
             // SAFETY: Frees the caller-owned type (format block, then struct).
             unsafe {
@@ -202,12 +203,12 @@ mod tests {
                 CoTaskMemFree(Some(mt.cast()));
             }
             // Each pixel format is offered at every registered rate, current rate first.
-            for (index, expected, interval) in [
-                (1, PixelFormat::Uyvy, 166_666),
-                (2, PixelFormat::Nv12, 400_000),
-                (3, PixelFormat::Nv12, 166_666),
-                (4, PixelFormat::Rgb24, 400_000),
-                (5, PixelFormat::Rgb24, 166_666),
+            for (index, expected, interval, expected_color) in [
+                (1, PixelFormat::Uyvy, 166_666, Some(ColorSpace::BT709_FULL)),
+                (2, PixelFormat::Nv12, 400_000, Some(ColorSpace::BT709_FULL)),
+                (3, PixelFormat::Nv12, 166_666, Some(ColorSpace::BT709_FULL)),
+                (4, PixelFormat::Rgb24, 400_000, Some(ColorSpace::SRGB)),
+                (5, PixelFormat::Rgb24, 166_666, Some(ColorSpace::SRGB)),
             ] {
                 let mut mt: *mut AM_MEDIA_TYPE = core::ptr::null_mut();
                 // SAFETY: Valid out pointers; `caps` has the reported size.
@@ -215,11 +216,32 @@ mod tests {
                 // SAFETY: `mt` is a valid heap media type we now own.
                 let parsed = unsafe { parse(mt) }.expect("parse caps type");
                 assert_eq!((parsed.pixel_format, parsed.width, parsed.height, parsed.interval_100ns), (expected, 352, 288, interval));
+                assert_eq!((parsed.header, parsed.color), (Header::VideoInfo2, expected_color));
                 assert_eq!((caps.MinFrameInterval, caps.MaxFrameInterval), (interval, interval));
                 // SAFETY: Frees the caller-owned type (format block, then struct).
                 unsafe {
                     drop(MediaType(core::ptr::read(mt)));
                     CoTaskMemFree(Some(mt.cast()));
+                }
+            }
+
+            // EnumMediaTypes offers VIDEOINFOHEADER2 first and VIDEOINFOHEADER as fallback.
+            // SAFETY: Valid pin.
+            let enum_mt = unsafe { pin.EnumMediaTypes() }.expect("enum media types");
+            let mut batch: [*mut AM_MEDIA_TYPE; 2] = [core::ptr::null_mut(); 2];
+            let mut fetched = 0_u32;
+            // SAFETY: Valid array of two out pointers.
+            unsafe { enum_mt.Next(&mut batch, Some(&mut fetched)) }.ok().expect("next two media types");
+            assert_eq!(fetched, 2);
+            // SAFETY: Both returned pointers are owned AM_MEDIA_TYPE allocations.
+            let (first, second) = unsafe { (parse(batch[0]).expect("first"), parse(batch[1]).expect("second")) };
+            assert_eq!((first.header, first.color), (Header::VideoInfo2, Some(ColorSpace::BT709_FULL)));
+            assert_eq!((second.header, second.color), (Header::VideoInfo, None));
+            for ptr in batch {
+                // SAFETY: Frees caller-owned types.
+                unsafe {
+                    drop(MediaType(core::ptr::read(ptr)));
+                    CoTaskMemFree(Some(ptr.cast()));
                 }
             }
 

@@ -396,7 +396,7 @@ let one = manager.get(id)?;
 
   当前格式排在最前，其后是注册的 `pixel_formats` 中其余像素格式（同尺寸）；每种像素格式先按当前帧率、再按注册的 `frame_rates` 逐一提供。接收端选定的帧率经 `requested_format()` 交给发布端，源端按该帧率节流交付，与发布端写入速率无关。
 - 同一时间只允许一个 graph 连接；第二个应用连接时返回 `ERROR_BUSY`。
-- 已连接的 graph 会固定其协商格式，并把它写给生产者：生产者调用 `VirtualCamera::requested_format()` 读取，可关闭后以该像素格式重开（`close()` 立即释放生产者租约）。生产者格式不同时该 graph 显示黑帧。
+- 已连接的 graph 会固定其协商格式，并把协商格式与是否通过 `VIDEOINFOHEADER2` 宣告色彩（`color_signaled`）写给生产者：生产者可通过 `VirtualCamera::requested_format()` 或 `VirtualCamera::consumer_negotiation()` 读取，并关闭后以该像素格式或色彩重开（`close()` 立即释放生产者租约）。`EnumMediaTypes` 与 `IAMStreamConfig::GetStreamCaps` 均优先提供带色彩信息的 `VIDEOINFOHEADER2`，同时继续兼容 `VIDEOINFOHEADER` 回退连接。生产者像素格式或尺寸不同时该 graph 显示黑帧。
 - 帧驱动交付：生产者提交帧时通知 source；source 按协商帧率的交付网格发送符合条件的新帧，不再定时轮询共享内存。
 - 每台摄像头同一时间只能有一个生产者；第二个返回 `Error::DeviceInUse`。
 - 生产者崩溃或退出后，消费端在短时间内回到黑帧（source 通过进程句柄和进程创建时间检测存活）。

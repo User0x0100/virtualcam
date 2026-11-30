@@ -66,6 +66,16 @@ impl Delivery {
     }
 }
 
+/// Active consumer's negotiated format and whether its media type carries colorimetry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ConsumerNegotiation {
+    /// Format the connected consumer graph/session negotiated.
+    pub format: VideoFormat,
+    /// True when the consumer media type explicitly signals colorimetry
+    /// (DirectShow `VIDEOINFOHEADER2` with `AMCONTROL_COLORINFO_PRESENT`, or Media Foundation).
+    pub color_signaled: bool,
+}
+
 /// A selected format only needs action when it differs from the producer's.
 pub fn requested_format(producing: VideoFormat, selected: Option<VideoFormat>) -> Option<VideoFormat> {
     selected.filter(|selected| *selected != producing)

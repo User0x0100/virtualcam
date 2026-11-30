@@ -14,7 +14,7 @@
 use virtualcam_protocol::dshow::{CONTROL_MAGIC, CONTROL_STATE_ACTIVE, CONTROL_STATE_STOPPED, CONTROL_VERSION, DshowControl, DshowNames, DshowRequest, REQUEST_STATE_CONNECTED};
 use virtualcam_protocol::registry::values;
 use virtualcam_protocol::ring::{DEFAULT_SLOT_COUNT, RingLayout, RingWriter};
-use virtualcam_protocol::{ValidatedFormat, VideoFormat};
+use virtualcam_protocol::{ConsumerNegotiation, ValidatedFormat, VideoFormat};
 use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
 use windows_sys::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_ALL_ACCESS, PAGE_READWRITE};
 use windows_sys::Win32::System::Threading::{CreateEventW, GetCurrentProcessId, SetEvent};
@@ -184,15 +184,25 @@ impl ManagedDshowBackend {
         self.ring.as_ref().map(|_| true).ok_or(Error::AlreadyClosed)
     }
 
-    /// The format the connected consumer graph negotiated, if any.
-    pub(crate) fn requested_format(&self) -> Option<VideoFormat> {
+    /// The format and color signaling state the connected consumer graph negotiated, if any.
+    pub(crate) fn consumer_negotiation(&self) -> Option<ConsumerNegotiation> {
         let header = self.request.as_ref()?.view().ptr_at::<DshowRequest>(0)?;
         // SAFETY: Live, aligned request view of sufficient size.
         let record = unsafe { DshowRequest::snapshot(header.as_ptr()) }?;
         if record.state != REQUEST_STATE_CONNECTED {
             return None;
         }
-        virtualcam_protocol::delivery::requested_format(self.record.format.decode().ok()?, record.format.decode().ok().filter(|format| format.validate().is_ok()))
+        let format = record.format.decode().ok().filter(|format| format.validate().is_ok())?;
+        Some(ConsumerNegotiation {
+            format,
+            color_signaled: record.color_signaled(),
+        })
+    }
+
+    /// The format the connected consumer graph negotiated, if any.
+    pub(crate) fn requested_format(&self) -> Option<VideoFormat> {
+        let negotiated = self.consumer_negotiation()?;
+        virtualcam_protocol::delivery::requested_format(self.record.format.decode().ok()?, Some(negotiated.format))
     }
 
     pub(super) fn write_frame(&mut self, frame: FrameSource<'_>) -> Result<WriteStatus> {
@@ -377,6 +387,23 @@ mod tests {
         assert_eq!(last_format(id), None);
         producer.write_frame(FrameSource::Host(&[0; 16])).expect("write");
         assert_eq!(last_format(id), Some(format.format()));
+    }
+
+    #[test]
+    fn consumer_negotiation_reports_format_and_color_signaled_flag() {
+        let names = names("negotiation");
+        let producer = ManagedDshowBackend::open_named(&names, format(PixelFormat::Nv12, 1280, 720), None).expect("open");
+        assert_eq!(producer.consumer_negotiation(), None);
+        let request = NamedMapping::create_or_open(&names.request, DshowRequest::SIZE, "CreateFileMappingW(test request)").expect("request mapping");
+        let header = request.view().ptr_at::<DshowRequest>(0).expect("aligned");
+        let negotiated = VideoFormat::new(PixelFormat::Yuy2, 1280, 720, FrameRate::fps(30)).with_color(virtualcam_protocol::ColorSpace::BT601);
+        let wire = negotiated.to_wire().expect("wire");
+        // SAFETY: Test-owned writer on the test's isolated mapping.
+        unsafe { DshowRequest::publish(header.as_ptr(), &DshowRequest::new(REQUEST_STATE_CONNECTED, wire, 1)) };
+        assert_eq!(producer.consumer_negotiation(), Some(ConsumerNegotiation { format: negotiated, color_signaled: false }));
+        // SAFETY: Test-owned writer on the test's isolated mapping.
+        unsafe { DshowRequest::publish(header.as_ptr(), &DshowRequest::new(REQUEST_STATE_CONNECTED, wire, 1).with_flags(virtualcam_protocol::dshow::REQUEST_FLAG_COLOR_SIGNALED)) };
+        assert_eq!(producer.consumer_negotiation(), Some(ConsumerNegotiation { format: negotiated, color_signaled: true }));
     }
 
     struct HistoryCleanup(ManagedCameraId);

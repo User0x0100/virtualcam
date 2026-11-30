@@ -10,7 +10,7 @@ use crate::ManagedCameraId;
 use crate::backend::Backend;
 #[cfg(feature = "cuda")]
 use crate::cuda::CudaStream;
-use crate::{CameraType, Error, ObsOptions, PixelFormat, Result, UnityCaptureOptions, VideoFormat, WriteStatus};
+use crate::{CameraType, ConsumerNegotiation, Error, ObsOptions, PixelFormat, Result, UnityCaptureOptions, VideoFormat, WriteStatus};
 
 /// Unified producer facade for a selected virtual-camera backend.
 ///
@@ -212,6 +212,23 @@ impl VirtualCamera {
         #[cfg(windows)]
         {
             self.backend.requested_format()
+        }
+    }
+
+    /// Returns the connected consumer's negotiated format and whether its
+    /// media type explicitly signaled colorimetry (`None` when disconnected,
+    /// closed, or an OBS/Unity camera).
+    pub fn consumer_negotiation(&self) -> Option<ConsumerNegotiation> {
+        if self.closed {
+            return None;
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+        #[cfg(windows)]
+        {
+            self.backend.consumer_negotiation()
         }
     }
 

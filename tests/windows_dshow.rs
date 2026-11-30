@@ -465,3 +465,48 @@ fn single_consumer_requests_its_pixel_format_from_the_producer() {
     }
     producer.close().expect("close");
 }
+
+#[test]
+#[ignore = "registers a per-user DirectShow camera and drives FFmpeg"]
+fn hd_colorimetry_frames_negotiate_cleanly_through_directshow() {
+    let source = staged_source();
+    let camera = register(&source, "dev.virtualcam.test", &format!("VCRs Color Test {}", std::process::id()), None);
+    for color in [virtualcam::ColorSpace::BT709, virtualcam::ColorSpace::BT601] {
+        let format = VideoFormat::new(PixelFormat::Nv12, 1280, 720, FrameRate::fps(30)).with_color(color);
+        let frame = pattern(&format);
+        let mut producer = camera.manager.open(camera.id, format).expect("open producer");
+        assert_eq!(producer.video_format(), Some(format));
+        let mut consumer = Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-f", "dshow", "-i"])
+            .arg(format!("video={}", camera.name))
+            .args(["-frames:v", "3", "-f", "rawvideo", "-pix_fmt", "nv12", "-"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn ffmpeg");
+        let mut stdout = consumer.stdout.take().expect("stdout");
+        let reader = thread::spawn(move || {
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut stdout, &mut bytes).map(|_| bytes)
+        });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut negotiation = None;
+        while consumer.try_wait().expect("poll ffmpeg").is_none() {
+            producer.write_host(&frame).expect("write NV12");
+            if negotiation.is_none() {
+                negotiation = producer.consumer_negotiation();
+            }
+            assert!(Instant::now() < deadline, "consumer never finished");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let output = consumer.wait_with_output().expect("ffmpeg");
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let captured = reader.join().expect("reader").expect("read stdout");
+        assert_eq!(captured.len(), frame.len() * 3);
+        assert!(&captured[frame.len() * 2..] == frame.as_slice(), "{color:?} frame differs");
+        let negotiated = negotiation.expect("consumer negotiation observed");
+        assert_eq!(negotiated.format.pixel_format, PixelFormat::Nv12);
+        assert_eq!((negotiated.format.width, negotiated.format.height), (1280, 720));
+        producer.close().expect("close");
+    }
+}

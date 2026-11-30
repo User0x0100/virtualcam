@@ -31,8 +31,8 @@ OBS/Unity 协议兼容是现有功能要求；不得因简化仓库而修改其�
 ## 帧、格式与数据路径
 
 - Managed `PixelFormat`：NV12、I420、YUY2、UYVY、P010、BGRA32、RGB24；`VideoFormat` 携带尺寸、分数帧率和 `ColorSpace`。生产端必须写紧密排列的对应格式，不能隐式缩放、重采样或转换。
-- DShow source 复制帧，并在需要时按 DIB 行序/行对齐处理 RGB；`VIDEOINFOHEADER2` 宣告色彩信息。consumer 连接后维持协商格式，实际 producer 格式不符时输出黑帧。
-- MF source 只宣告注册时声明的格式集合，并为每个格式各建一个 media type；不做任何派生或转换。生产会话格式由 `media_foundation_session_format` 判定：像素格式必须在集合内、尺寸/帧率与默认格式一致、`ColorSpace` 必须与注册值完全相同，否则 `Error::FormatMismatch`；不允许静默替换请求的色彩参数。消费端选定的 mode 经 `requested_format()` 通知 producer 自己生成该格式；producer 尚未切换时输出黑帧。媒体类型列表按 4:2:2（YUY2/UYVY）在前、4:2:0（NV12/I420/P010）在后的稳定顺序列出（组内保持声明顺序），避免 Frame Server 的 DirectShow bridge 自行做 4:2:0 → 4:2:2 转换导致非 32 像素倍数宽度的行错位。
+- DShow source 复制帧，并在需要时按 DIB 行序/行对齐处理 RGB；`VIDEOINFOHEADER2` 优先宣告与解析色彩信息（`IAMStreamConfig::GetStreamCaps` 与 `IEnumMediaTypes` 均提供 `VIDEOINFOHEADER2`，同时接受 `VIDEOINFOHEADER` 回退连接）。consumer 连接后维持协商格式，实际 producer 格式不符时输出黑帧（同一像素格式与尺寸下不因色彩元数据差异强制黑帧，支持无标记消费端实时校色）。
+- MF source 只宣告注册时声明的格式集合，并为每个格式各建一个 media type；不做任何派生或转换。生产会话格式由 `media_foundation_session_format` 判定：像素格式必须在集合内、尺寸/帧率与默认格式一致、`ColorSpace` 必须与注册值完全相同，否则 `Error::FormatMismatch`；不允许静默替换请求的色彩参数。消费端选定的 mode 经 `requested_format()` 与 `consumer_negotiation()` 通知 producer 自己生成该格式；producer 尚未切换时输出黑帧。媒体类型列表按 4:2:2（YUY2/UYVY）在前、4:2:0（NV12/I420/P010）在后的稳定顺序列出（组内保持声明顺序），避免 Frame Server 的 DirectShow bridge 自行做 4:2:0 → 4:2:2 转换导致非 32 像素倍数宽度的行错位。
 - 色彩属性是 metadata，不做自动色彩校正。必须按实际 `ColorSpace` 处理黑电平与格式布局。
 - Frame Server 的 DirectShow bridge 读取紧密样本内存；MF 输出使用紧密线性 buffer，不假定消费者理解 2D allocator 的 padded pitch。`SamplePool` 重用 tracked samples。拷贝到外部 buffer 时遵守实际 pitch、负 stride、长度和 unlock 约定。
 
@@ -49,7 +49,7 @@ VCR2 ring：4 KiB header page、4 KiB 对齐的 slots、64-byte slot header；�
 ## Managed DirectShow
 
 - IPC 为 session-local `Local\VirtualCamRs2-{ID}-...`：producer lease、seqlock control、generation ring/frame event、consumer lease/request。一个 producer、一个已连接 consumer graph；第二个返回 busy。`close()` 立即释放 writer lease。
-- control 记录实际格式、generation、PID/创建时间；consumer request 记录协商格式。producer 可通过 `VirtualCamera::requested_format()` 读取不同于当前写入的请求；切换需 producer 自行以所需格式重开。
+- control 记录实际格式、generation、PID/创建时间；consumer request 记录协商格式与是否显式宣告色彩（`REQUEST_FLAG_COLOR_SIGNALED`）。producer 可通过 `VirtualCamera::requested_format()` 读取不同于当前写入的请求，或通过 `VirtualCamera::consumer_negotiation()` 读取协商格式与 `color_signaled` 状态；切换需 producer 自行以所需格式重开。
 - 注册目录为 `CLSID_VideoInputDeviceCategory`；`REGFILTER2` v1、`MERIT_DO_NOT_USE`、单输出 pin；`FilterData` 必须经系统 `IAMFilterData::CreateFilterData` 序列化。提供对应 `IAMStreamConfig`、`IKsPropertySet`、media type/capability 枚举。注册作用域 CurrentUser（HKCU）或 AllUsers（HKLM）。
 - idle 格式选择：显式 `SetFormat` > live producer > registered default > 当前用户最近成功推流格式 > NV12 640×480@30；随后依次宣告所注册的 pixel formats 与 frame rates。后两者为空时仅宣告当前格式和帧率。
 - source 用 producer 进程 handle 加 creation time 校验存活，不能只相信 PID。释放的 producer 或不可用数据由 source 交黑帧。

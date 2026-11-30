@@ -80,4 +80,4 @@ pub use cuda::CudaStream;
 pub use error::{Error, Result};
 pub use managed::{AppId, DirectShowRegistration, ManagedBackend, ManagedCameraId, ManagedCameraInfo, ManagedCameraManager, ManagedCameraRegistration, MediaFoundationRegistration, RegistrationHealth, RegistrationScope};
 pub use status::WriteStatus;
-pub use virtualcam_protocol::{ColorMatrix, ColorPrimaries, ColorRange, ColorSpace, FormatError, FrameRate, PixelFormat, TransferFunction, VideoFormat};
+pub use virtualcam_protocol::{ColorMatrix, ColorPrimaries, ColorRange, ColorSpace, ConsumerNegotiation, FormatError, FrameRate, PixelFormat, TransferFunction, VideoFormat};

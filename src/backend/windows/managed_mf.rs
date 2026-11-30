@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use virtualcam_protocol::mf::{Hello, Request, Welcome, WelcomeStatus, pipe_name};
 use virtualcam_protocol::ring::RingWriter;
-use virtualcam_protocol::{CameraId, ValidatedFormat, VideoFormat};
+use virtualcam_protocol::{CameraId, ConsumerNegotiation, ValidatedFormat, VideoFormat};
 use windows_sys::Win32::Foundation::{ERROR_IO_PENDING, GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
 use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAG_OVERLAPPED, FILE_WRITE_ATTRIBUTES, OPEN_EXISTING, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile};
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
@@ -233,6 +233,15 @@ impl ManagedMfBackend {
     /// The mode the source asked for, when it differs from the one written.
     pub(crate) fn requested_format(&self) -> Option<VideoFormat> {
         virtualcam_protocol::delivery::requested_format(self.format.format(), self.session.as_ref().and_then(|session| session.requested))
+    }
+
+    /// Active consumer negotiation for Media Foundation (colorimetry is always signaled in MF media types).
+    pub(crate) fn consumer_negotiation(&self) -> Option<ConsumerNegotiation> {
+        let session = self.session.as_ref()?;
+        Some(ConsumerNegotiation {
+            format: session.requested.unwrap_or_else(|| self.format.format()),
+            color_signaled: true,
+        })
     }
 
     pub(crate) fn is_ready(&mut self) -> Result<bool> {

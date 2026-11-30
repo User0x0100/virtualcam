@@ -117,6 +117,14 @@ impl Backend {
         }
     }
 
+    pub(crate) fn consumer_negotiation(&self) -> Option<virtualcam_protocol::ConsumerNegotiation> {
+        match self {
+            Self::ManagedDirectShow(backend) => backend.consumer_negotiation(),
+            Self::ManagedMediaFoundation(backend) => backend.consumer_negotiation(),
+            _ => None,
+        }
+    }
+
     pub(crate) fn write_host_frame(&mut self, frame: &[u8]) -> Result<WriteStatus> {
         self.write_frame(FrameSource::Host(frame))
     }
