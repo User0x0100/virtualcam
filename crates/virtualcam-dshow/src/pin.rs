@@ -151,14 +151,11 @@ fn candidate_types(requested: *const AM_MEDIA_TYPE, ours: Vec<MediaType>, offere
     let Some(request) = (unsafe { requested.as_ref() }) else { return ours };
     // SAFETY: As above.
     if let Some(parsed) = unsafe { parse(requested) } {
-        let header = if request.formattype == GUID::from_u128(guids::FORMAT_VIDEO_INFO2) {
-            Header::VideoInfo2
-        } else {
-            Header::VideoInfo
-        };
         let Some(base) = base_for(offered, &parsed) else { return Vec::new() };
         let format = parsed.to_format(base);
-        return MediaType::new(&format, header)
+        // Rebuilding VIDEOINFOHEADER2 fills DXVA dwControlFlags, so `try_connect`
+        // reports `color_signaled` for the exact wire type handed to `ReceiveConnection`.
+        return MediaType::new(&format, parsed.header)
             .map(|mut mt| {
                 if parsed.top_down {
                     // Honor an explicit top-down RGB request.
@@ -359,7 +356,7 @@ impl IAMStreamConfig_Impl for OutputPin_Impl {
             return Err(E_POINTER.into());
         }
         let connected = self.shared.state().connection.is_some();
-        let count = if connected { 1 } else { self.shared.offered().len() as i32 };
+        let count = if connected { 1 } else { (self.shared.offered().len() * HEADERS.len()) as i32 };
         // SAFETY: Non-null caller out pointers.
         unsafe {
             *picount = count;
@@ -375,10 +372,23 @@ impl IAMStreamConfig_Impl for OutputPin_Impl {
             }
             // Bind first: the state guard must be released before
             // `offered()` locks the state again.
-            let connected = self.shared.state().connection.as_ref().map(|c| c.format);
-            let formats = connected.map_or_else(|| self.shared.offered(), |format| vec![format]);
-            let format = *usize::try_from(iindex).ok().and_then(|index| formats.get(index)).ok_or(windows_core::Error::from(E_INVALIDARG))?;
-            let mt = MediaType::new(&format, Header::VideoInfo2).ok_or(windows_core::Error::from(E_UNEXPECTED))?;
+            let connected = {
+                let state = self.shared.state();
+                state.connection.as_ref().map(|c| (c.format, c.media_type.clone()))
+            };
+            let (format, mt) = if let Some((format, mt)) = connected {
+                if iindex != 0 {
+                    return Err(E_INVALIDARG.into());
+                }
+                (format, mt)
+            } else {
+                let formats = self.shared.offered();
+                let index = usize::try_from(iindex).map_err(|_| windows_core::Error::from(E_INVALIDARG))?;
+                let format = *formats.get(index / HEADERS.len()).ok_or(windows_core::Error::from(E_INVALIDARG))?;
+                let header = HEADERS[index % HEADERS.len()];
+                let mt = MediaType::new(&format, header).ok_or(windows_core::Error::from(E_UNEXPECTED))?;
+                (format, mt)
+            };
             let size = SIZE {
                 cx: format.width as i32,
                 cy: format.height as i32,
@@ -386,7 +396,7 @@ impl IAMStreamConfig_Impl for OutputPin_Impl {
             let interval = format.frame_rate.interval_100ns().unwrap_or(0) as i64;
             let bits = (mt.0.lSampleSize as i64 * 8 * 10_000_000 / interval.max(1)).min(i64::from(i32::MAX)) as i32;
             let caps = VIDEO_STREAM_CONFIG_CAPS {
-                guid: GUID::from_u128(guids::FORMAT_VIDEO_INFO2),
+                guid: mt.0.formattype,
                 InputSize: size,
                 MinCroppingSize: size,
                 MaxCroppingSize: size,

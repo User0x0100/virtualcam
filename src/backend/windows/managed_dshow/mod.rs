@@ -6,10 +6,11 @@
 //! mapping. All objects live in the session-local namespace (see
 //! `virtualcam_protocol::dshow`).
 //!
-//! Every published frame also sets the session's auto-reset frame event, so
+//! //! Every published frame also sets the session's auto-reset frame event, so
 //! the (single) consumer graph delivers it immediately instead of on its
-//! own timer. The connected consumer's pixel format arrives through the
-//! request mapping; acting on it is the caller's decision.
+//! own timer. The connected consumer's negotiated format and color signaling
+//! state arrive through the request mapping (`DshowRequest`); acting on them
+//! is the caller's decision.
 
 use virtualcam_protocol::dshow::{CONTROL_MAGIC, CONTROL_STATE_ACTIVE, CONTROL_STATE_STOPPED, CONTROL_VERSION, DshowControl, DshowNames, DshowRequest, REQUEST_STATE_CONNECTED};
 use virtualcam_protocol::registry::values;
@@ -201,8 +202,18 @@ impl ManagedDshowBackend {
 
     /// The format the connected consumer graph negotiated, if any.
     pub(crate) fn requested_format(&self) -> Option<VideoFormat> {
+        let producing = self.record.format.decode().ok()?;
         let negotiated = self.consumer_negotiation()?;
-        virtualcam_protocol::delivery::requested_format(self.record.format.decode().ok()?, Some(negotiated.format))
+        let selected = if negotiated.color_signaled {
+            negotiated.format
+        } else {
+            // Consumers that omit DXVA colorimetry allow the producer to adjust color live.
+            VideoFormat {
+                color: producing.color,
+                ..negotiated.format
+            }
+        };
+        virtualcam_protocol::delivery::requested_format(producing, Some(selected))
     }
 
     pub(super) fn write_frame(&mut self, frame: FrameSource<'_>) -> Result<WriteStatus> {
@@ -392,18 +403,49 @@ mod tests {
     #[test]
     fn consumer_negotiation_reports_format_and_color_signaled_flag() {
         let names = names("negotiation");
-        let producer = ManagedDshowBackend::open_named(&names, format(PixelFormat::Nv12, 1280, 720), None).expect("open");
+        let open_format = VideoFormat::new(PixelFormat::Nv12, 1280, 720, FrameRate::fps(30)).with_color(virtualcam_protocol::ColorSpace::BT709);
+        let producer = ManagedDshowBackend::open_named(&names, open_format.validate().expect("valid"), None).expect("open");
         assert_eq!(producer.consumer_negotiation(), None);
+        assert_eq!(producer.requested_format(), None);
         let request = NamedMapping::create_or_open(&names.request, DshowRequest::SIZE, "CreateFileMappingW(test request)").expect("request mapping");
         let header = request.view().ptr_at::<DshowRequest>(0).expect("aligned");
-        let negotiated = VideoFormat::new(PixelFormat::Yuy2, 1280, 720, FrameRate::fps(30)).with_color(virtualcam_protocol::ColorSpace::BT601);
-        let wire = negotiated.to_wire().expect("wire");
+        let same_pixel_diff_color = VideoFormat::new(PixelFormat::Nv12, 1280, 720, FrameRate::fps(30)).with_color(virtualcam_protocol::ColorSpace::BT601);
         // SAFETY: Test-owned writer on the test's isolated mapping.
-        unsafe { DshowRequest::publish(header.as_ptr(), &DshowRequest::new(REQUEST_STATE_CONNECTED, wire, 1)) };
-        assert_eq!(producer.consumer_negotiation(), Some(ConsumerNegotiation { format: negotiated, color_signaled: false }));
+        unsafe { DshowRequest::publish(header.as_ptr(), &DshowRequest::new(REQUEST_STATE_CONNECTED, same_pixel_diff_color.to_wire().expect("wire"), 1)) };
+        assert_eq!(
+            producer.consumer_negotiation(),
+            Some(ConsumerNegotiation {
+                format: same_pixel_diff_color,
+                color_signaled: false
+            })
+        );
+        assert_eq!(producer.requested_format(), None, "untagged consumer must not force color reopen");
         // SAFETY: Test-owned writer on the test's isolated mapping.
-        unsafe { DshowRequest::publish(header.as_ptr(), &DshowRequest::new(REQUEST_STATE_CONNECTED, wire, 1).with_flags(virtualcam_protocol::dshow::REQUEST_FLAG_COLOR_SIGNALED)) };
-        assert_eq!(producer.consumer_negotiation(), Some(ConsumerNegotiation { format: negotiated, color_signaled: true }));
+        unsafe {
+            DshowRequest::publish(
+                header.as_ptr(),
+                &DshowRequest::new(REQUEST_STATE_CONNECTED, same_pixel_diff_color.to_wire().expect("wire"), 1).with_flags(virtualcam_protocol::dshow::REQUEST_FLAG_COLOR_SIGNALED),
+            );
+        }
+        assert_eq!(
+            producer.consumer_negotiation(),
+            Some(ConsumerNegotiation {
+                format: same_pixel_diff_color,
+                color_signaled: true
+            })
+        );
+        assert_eq!(producer.requested_format(), Some(same_pixel_diff_color));
+
+        let other_pixel_diff_color = VideoFormat::new(PixelFormat::Yuy2, 1280, 720, FrameRate::fps(30)).with_color(virtualcam_protocol::ColorSpace::BT601);
+        // SAFETY: Test-owned writer on the test's isolated mapping.
+        unsafe { DshowRequest::publish(header.as_ptr(), &DshowRequest::new(REQUEST_STATE_CONNECTED, other_pixel_diff_color.to_wire().expect("wire"), 1)) };
+        assert_eq!(
+            producer.requested_format(),
+            Some(VideoFormat {
+                color: open_format.color,
+                ..other_pixel_diff_color
+            })
+        );
     }
 
     struct HistoryCleanup(ManagedCameraId);

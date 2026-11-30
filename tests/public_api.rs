@@ -1,6 +1,8 @@
 #[cfg(windows)]
 use virtualcam::CameraType;
-use virtualcam::{AppId, ColorSpace, Error, FormatError, FrameRate, ObsOptions, PixelFormat, UnityCaptureFormat, UnityCaptureMirrorMode, UnityCaptureOptions, UnityCaptureResizeMode, VideoFormat, VirtualCamera};
+use virtualcam::{
+    AppId, ColorSpace, ConsumerNegotiation, Error, FormatError, FrameRate, ObsOptions, PixelFormat, UnityCaptureFormat, UnityCaptureMirrorMode, UnityCaptureOptions, UnityCaptureResizeMode, VideoFormat, VirtualCamera,
+};
 
 #[test]
 fn pixel_format_validates_dimensions_and_checked_sizes() {
@@ -26,6 +28,11 @@ fn managed_formats_cover_common_yuv_and_rgb_encodings() {
     }
     let hdr = VideoFormat::new(PixelFormat::P010, 3840, 2160, FrameRate { numerator: 60_000, denominator: 1001 }).with_color(ColorSpace::BT2100_PQ);
     assert_eq!(hdr.validate().map(|v| v.frame_size()), Ok(3840 * 2160 * 3));
+    let negotiation = ConsumerNegotiation { format: hdr, color_signaled: true };
+    let copied = negotiation;
+    assert_eq!(copied, negotiation);
+    assert!(copied.color_signaled);
+    assert_eq!(copied.format.color, ColorSpace::BT2100_PQ);
     assert_eq!(VideoFormat::new(PixelFormat::Rgba8, 2, 2, FrameRate::fps(30)).validate().map(|_| ()), Err(FormatError::UnsupportedPixelFormat));
     assert_eq!(AppId::new("com.example.app").map(|id| id.to_string()), Ok("com.example.app".into()));
     assert_eq!("bad id".parse::<AppId>(), Err(Error::InvalidAppId));

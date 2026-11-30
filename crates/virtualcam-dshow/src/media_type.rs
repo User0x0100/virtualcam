@@ -203,11 +203,41 @@ const fn gcd(mut a: u32, mut b: u32) -> u32 {
     a
 }
 
+const fn yuv_bit_depth(format: PixelFormat) -> u8 {
+    match format {
+        PixelFormat::P010 => 10,
+        _ => 8,
+    }
+}
+
+/// Active colorimetry when advertising or negotiating another pixel format
+/// alongside `base` (RGB always stays sRGB; same-depth YUV keeps `base.color`).
+pub(crate) fn inherited_color(pixel_format: PixelFormat, height: u32, base: &VideoFormat) -> ColorSpace {
+    if !pixel_format.is_yuv() {
+        return ColorSpace::SRGB;
+    }
+    if base.pixel_format.is_yuv() && yuv_bit_depth(pixel_format) == yuv_bit_depth(base.pixel_format) {
+        base.color
+    } else {
+        ColorSpace::default_for(pixel_format, height)
+    }
+}
+
+fn color_matches(explicit: ColorSpace, wanted: ColorSpace) -> bool {
+    (explicit.matrix == ColorMatrix::Unspecified || explicit.matrix == wanted.matrix)
+        && (explicit.range == ColorRange::Unspecified || explicit.range == wanted.range)
+        && (explicit.primaries == ColorPrimaries::Unspecified || explicit.primaries == wanted.primaries)
+        && (explicit.transfer == TransferFunction::Unspecified || explicit.transfer == wanted.transfer)
+}
+
 /// `VIDEOINFOHEADER2::dwControlFlags`: AMCONTROL flags in bits 0..8 and the
 /// `DXVA_ExtendedFormat` fields above them. Our color codes are the
 /// MF/DXVA numeric values.
 fn control_flags(format: &VideoFormat) -> u32 {
     let color = format.color;
+    if color == ColorSpace::default() {
+        return 0;
+    }
     let mut flags = AMCONTROL_USED | AMCONTROL_COLORINFO_PRESENT;
     flags |= u32::from(color.range.code() & 0x7) << 12;
     flags |= u32::from(color.matrix.code() & 0x7) << 15;
@@ -245,10 +275,15 @@ pub(crate) struct Parsed {
 
 impl Parsed {
     /// Reports whether this type describes `wanted` (pixel format and size
-    /// exactly; frame interval unspecified or within 1 unit of rounding).
+    /// exactly; frame interval unspecified or within 1 unit of rounding;
+    /// any explicit YUV colorimetry fields must also agree).
     pub(crate) fn matches(&self, wanted: &VideoFormat) -> bool {
         let interval = wanted.frame_rate.interval_100ns().map_or(0, |v| v as i64);
-        self.pixel_format == wanted.pixel_format && self.width == wanted.width && self.height == wanted.height && (self.interval_100ns == 0 || (self.interval_100ns - interval).abs() <= 1)
+        self.pixel_format == wanted.pixel_format
+            && self.width == wanted.width
+            && self.height == wanted.height
+            && (self.interval_100ns == 0 || (self.interval_100ns - interval).abs() <= 1)
+            && (!self.pixel_format.is_yuv() || self.color.is_none_or(|explicit| color_matches(explicit, wanted.color)))
     }
 
     /// The format this type selects, keeping `base`'s colorimetry when
@@ -269,16 +304,11 @@ impl Parsed {
             base.frame_rate
         };
         let mut format = VideoFormat::new(self.pixel_format, self.width, self.height, frame_rate);
+        let inherited = inherited_color(self.pixel_format, self.height, base);
         if !self.pixel_format.is_yuv() {
-            format.color = ColorSpace::SRGB;
+            format.color = inherited;
             return format;
         }
-        let same_yuv_depth = (self.pixel_format == PixelFormat::P010) == (base.pixel_format == PixelFormat::P010);
-        let inherited = if base.pixel_format.is_yuv() && same_yuv_depth {
-            base.color
-        } else {
-            ColorSpace::default_for(self.pixel_format, self.height)
-        };
         format.color = match self.color {
             Some(explicit) => ColorSpace {
                 matrix: if explicit.matrix == ColorMatrix::Unspecified { inherited.matrix } else { explicit.matrix },
@@ -388,6 +418,8 @@ mod tests {
             let built = VideoFormat::new(PixelFormat::Nv12, 1280, 720, FrameRate::fps(30)).with_color(color);
             assert_eq!(parse_control_flags(control_flags(&built)), Some(color), "{color:?}");
         }
+        let unspecified = VideoFormat::new(PixelFormat::Nv12, 1280, 720, FrameRate::fps(30)).with_color(ColorSpace::default());
+        assert_eq!(control_flags(&unspecified), 0);
         assert_eq!(parse_control_flags(0), None);
     }
 
@@ -397,6 +429,7 @@ mod tests {
         for (pixel, expected_color) in [
             (PixelFormat::Yuy2, ColorSpace::BT709_FULL),
             (PixelFormat::I420, ColorSpace::BT709_FULL),
+            (PixelFormat::P010, ColorSpace::BT2020),
             (PixelFormat::Rgb24, ColorSpace::SRGB),
             (PixelFormat::Bgra32, ColorSpace::SRGB),
         ] {
@@ -407,6 +440,11 @@ mod tests {
             assert_eq!(parsed_vih1.color, None);
             assert_eq!(parsed_vih1.to_format(&base).color, expected_color);
         }
+        let p010_base = VideoFormat::new(PixelFormat::P010, 1280, 720, FrameRate::fps(60)).with_color(ColorSpace::BT2100_PQ);
+        let vih1_nv12 = MediaType::new(&VideoFormat::new(PixelFormat::Nv12, 1280, 720, FrameRate::fps(60)), Header::VideoInfo).expect("build");
+        // SAFETY: Valid owned media type.
+        assert_eq!(unsafe { parse(&vih1_nv12.0) }.expect("parse").to_format(&p010_base).color, ColorSpace::BT709);
+
         let explicit = VideoFormat::new(PixelFormat::Yuy2, 1280, 720, FrameRate::fps(60)).with_color(ColorSpace::BT601);
         let vih2 = MediaType::new(&explicit, Header::VideoInfo2).expect("build");
         // SAFETY: Valid owned media type.
@@ -414,6 +452,34 @@ mod tests {
         assert_eq!(parsed_vih2.header, Header::VideoInfo2);
         assert_eq!(parsed_vih2.color, Some(ColorSpace::BT601));
         assert_eq!(parsed_vih2.to_format(&base).color, ColorSpace::BT601);
+
+        let partial_color = ColorSpace::new(ColorMatrix::Unspecified, ColorRange::Limited, ColorPrimaries::Unspecified, TransferFunction::Unspecified);
+        let partial = MediaType::new(&VideoFormat::new(PixelFormat::Yuy2, 1280, 720, FrameRate::fps(60)).with_color(partial_color), Header::VideoInfo2).expect("build");
+        // SAFETY: Valid owned media type.
+        let parsed_partial = unsafe { parse(&partial.0) }.expect("parse");
+        assert_eq!(parsed_partial.color, Some(partial_color));
+        assert_eq!(parsed_partial.to_format(&base).color, ColorSpace { range: ColorRange::Limited, ..base.color });
+    }
+
+    #[test]
+    fn matches_checks_explicit_yuv_colorimetry() {
+        let wanted = VideoFormat::new(PixelFormat::Nv12, 1280, 720, FrameRate::fps(30)).with_color(ColorSpace::BT709);
+        let vih1 = MediaType::new(&VideoFormat::new(PixelFormat::Nv12, 1280, 720, FrameRate::fps(30)).with_color(ColorSpace::BT601), Header::VideoInfo).expect("build");
+        // SAFETY: Valid owned media type.
+        assert!(unsafe { parse(&vih1.0) }.expect("parse").matches(&wanted));
+
+        let matching = MediaType::new(&wanted, Header::VideoInfo2).expect("build");
+        // SAFETY: Valid owned media type.
+        assert!(unsafe { parse(&matching.0) }.expect("parse").matches(&wanted));
+
+        let partial = ColorSpace::new(ColorMatrix::Bt709, ColorRange::Unspecified, ColorPrimaries::Unspecified, TransferFunction::Unspecified);
+        let partial_mt = MediaType::new(&VideoFormat::new(PixelFormat::Nv12, 1280, 720, FrameRate::fps(30)).with_color(partial), Header::VideoInfo2).expect("build");
+        // SAFETY: Valid owned media type.
+        assert!(unsafe { parse(&partial_mt.0) }.expect("parse").matches(&wanted));
+
+        let conflicting = MediaType::new(&VideoFormat::new(PixelFormat::Nv12, 1280, 720, FrameRate::fps(30)).with_color(ColorSpace::BT601), Header::VideoInfo2).expect("build");
+        // SAFETY: Valid owned media type.
+        assert!(!unsafe { parse(&conflicting.0) }.expect("parse").matches(&wanted));
     }
 
     #[test]

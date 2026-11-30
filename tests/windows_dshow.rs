@@ -507,6 +507,8 @@ fn hd_colorimetry_frames_negotiate_cleanly_through_directshow() {
         let negotiated = negotiation.expect("consumer negotiation observed");
         assert_eq!(negotiated.format.pixel_format, PixelFormat::Nv12);
         assert_eq!((negotiated.format.width, negotiated.format.height), (1280, 720));
+        assert_eq!(negotiated.format.color, color);
+        assert!(negotiated.color_signaled);
         producer.close().expect("close");
     }
 }

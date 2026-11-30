@@ -159,7 +159,7 @@ pub const REQUEST_VERSION: u32 = 1;
 pub const REQUEST_STATE_NONE: u32 = 0;
 /// A consumer graph is connected with `format`.
 pub const REQUEST_STATE_CONNECTED: u32 = 1;
-/// Consumer connected with an explicit colorimetry declaration (DirectShow `VIDEOINFOHEADER2`).
+/// Consumer connected with an explicit colorimetry declaration (DirectShow `VIDEOINFOHEADER2` with `AMCONTROL_COLORINFO_PRESENT`).
 pub const REQUEST_FLAG_COLOR_SIGNALED: u32 = 1 << 0;
 
 /// Consumer-to-producer request, guarded by its own sequence lock. Written

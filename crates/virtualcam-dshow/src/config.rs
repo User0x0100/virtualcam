@@ -62,13 +62,8 @@ impl CameraConfig {
         pixels
             .flat_map(|pixel| {
                 rates.iter().map(move |rate| {
-                    let same_yuv_depth = (pixel == PixelFormat::P010) == (base.pixel_format == PixelFormat::P010);
-                    if pixel == base.pixel_format || (pixel.is_yuv() && base.pixel_format.is_yuv() && same_yuv_depth) {
-                        // Preserve the active colorimetry across same-depth YUV formats.
-                        VideoFormat::new(pixel, base.width, base.height, *rate).with_color(base.color)
-                    } else {
-                        VideoFormat::new(pixel, base.width, base.height, *rate)
-                    }
+                    let color = if pixel == base.pixel_format { base.color } else { crate::media_type::inherited_color(pixel, base.height, &base) };
+                    VideoFormat::new(pixel, base.width, base.height, *rate).with_color(color)
                 })
             })
             .filter(|format| format.validate().is_ok())

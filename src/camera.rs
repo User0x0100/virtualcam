@@ -192,9 +192,12 @@ impl VirtualCamera {
     ///
     /// Managed DirectShow: the format a connected consumer graph negotiated.
     /// A graph's media type is fixed once connected; frames in any other
-    /// pixel format reach it as black, so a producer that can convert should
-    /// reopen in the requested pixel format. Reading this is a few
-    /// shared-memory loads, cheap enough to check before every frame.
+    /// pixel format or size reach it as black, so a producer that can convert
+    /// should reopen in the requested format. When the consumer connected
+    /// without signaling colorimetry (`color_signaled == false`), color
+    /// differences alone do not trigger a request so the producer can switch
+    /// colorimetry live. Reading this is a few shared-memory loads, cheap
+    /// enough to check before every frame.
     ///
     /// Managed Media Foundation: the mode Frame Server's consumers selected
     /// (one of the camera's declared formats), reported by the source and
@@ -218,6 +221,9 @@ impl VirtualCamera {
     /// Returns the connected consumer's negotiated format and whether its
     /// media type explicitly signaled colorimetry (`None` when disconnected,
     /// closed, or an OBS/Unity camera).
+    ///
+    /// On Managed Media Foundation, pending consumer mode updates are polled
+    /// during [`Self::is_ready`] and frame writes.
     pub fn consumer_negotiation(&self) -> Option<ConsumerNegotiation> {
         if self.closed {
             return None;

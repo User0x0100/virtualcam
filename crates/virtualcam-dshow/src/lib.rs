@@ -151,8 +151,11 @@ mod tests {
         Record(path)
     }
 
+    static COM_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn filter_exposes_capture_pin_caps_and_live_source_state() {
+        let _com_guard = COM_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         // SAFETY: Test thread joins the MTA.
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let id = virtualcam_protocol::CameraId::from_u128(0x7E57_0000_0000_4000_8000_0000_0000_0000 | u128::from(std::process::id()));
@@ -186,42 +189,37 @@ mod tests {
             let mut size = 0;
             // SAFETY: Valid out pointers.
             unsafe { config.GetNumberOfCapabilities(&mut count, &mut size) }.expect("caps count");
-            // UYVY (current), NV12 and RGB24, each at 25 (current) and 60 FPS; the registered 25 is not repeated.
-            assert_eq!((count, size as usize), (6, size_of::<VIDEO_STREAM_CONFIG_CAPS>()));
-            let mut mt: *mut AM_MEDIA_TYPE = core::ptr::null_mut();
+            // UYVY (current), NV12 and RGB24 at 25 (current) and 60 FPS (25 is not repeated),
+            // each paired with VIDEOINFOHEADER2 first and VIDEOINFOHEADER as fallback.
+            assert_eq!((count, size as usize), (12, size_of::<VIDEO_STREAM_CONFIG_CAPS>()));
             let mut caps = VIDEO_STREAM_CONFIG_CAPS::default();
-            // SAFETY: Valid out pointers; `caps` has the reported size.
-            unsafe { config.GetStreamCaps(0, &mut mt, (&raw mut caps).cast()) }.expect("stream caps");
-            // SAFETY: `mt` is a valid heap media type we now own.
-            let parsed = unsafe { parse(mt) }.expect("parse caps type");
-            assert!(parsed.matches(&format));
-            assert_eq!((parsed.header, parsed.color), (Header::VideoInfo2, Some(ColorSpace::BT709_FULL)));
-            assert_eq!(caps.MinFrameInterval, 400_000);
-            // SAFETY: Frees the caller-owned type (format block, then struct).
-            unsafe {
-                drop(MediaType(core::ptr::read(mt)));
-                CoTaskMemFree(Some(mt.cast()));
-            }
             // Each pixel format is offered at every registered rate, current rate first.
-            for (index, expected, interval, expected_color) in [
+            for (pair_index, expected, interval, expected_color) in [
+                (0, PixelFormat::Uyvy, 400_000, Some(ColorSpace::BT709_FULL)),
                 (1, PixelFormat::Uyvy, 166_666, Some(ColorSpace::BT709_FULL)),
                 (2, PixelFormat::Nv12, 400_000, Some(ColorSpace::BT709_FULL)),
                 (3, PixelFormat::Nv12, 166_666, Some(ColorSpace::BT709_FULL)),
                 (4, PixelFormat::Rgb24, 400_000, Some(ColorSpace::SRGB)),
                 (5, PixelFormat::Rgb24, 166_666, Some(ColorSpace::SRGB)),
             ] {
-                let mut mt: *mut AM_MEDIA_TYPE = core::ptr::null_mut();
-                // SAFETY: Valid out pointers; `caps` has the reported size.
-                unsafe { config.GetStreamCaps(index, &mut mt, (&raw mut caps).cast()) }.expect("stream caps");
-                // SAFETY: `mt` is a valid heap media type we now own.
-                let parsed = unsafe { parse(mt) }.expect("parse caps type");
-                assert_eq!((parsed.pixel_format, parsed.width, parsed.height, parsed.interval_100ns), (expected, 352, 288, interval));
-                assert_eq!((parsed.header, parsed.color), (Header::VideoInfo2, expected_color));
-                assert_eq!((caps.MinFrameInterval, caps.MaxFrameInterval), (interval, interval));
-                // SAFETY: Frees the caller-owned type (format block, then struct).
-                unsafe {
-                    drop(MediaType(core::ptr::read(mt)));
-                    CoTaskMemFree(Some(mt.cast()));
+                for (offset, expected_header, expected_type_color, expected_guid) in [
+                    (0_i32, Header::VideoInfo2, expected_color, GUID::from_u128(virtualcam_protocol::dshow::guids::FORMAT_VIDEO_INFO2)),
+                    (1_i32, Header::VideoInfo, None, GUID::from_u128(virtualcam_protocol::dshow::guids::FORMAT_VIDEO_INFO)),
+                ] {
+                    let index = pair_index * 2 + offset;
+                    let mut mt: *mut AM_MEDIA_TYPE = core::ptr::null_mut();
+                    // SAFETY: Valid out pointers; `caps` has the reported size.
+                    unsafe { config.GetStreamCaps(index, &mut mt, (&raw mut caps).cast()) }.expect("stream caps");
+                    // SAFETY: `mt` is a valid heap media type we now own.
+                    let parsed = unsafe { parse(mt) }.expect("parse caps type");
+                    assert_eq!((parsed.pixel_format, parsed.width, parsed.height, parsed.interval_100ns), (expected, 352, 288, interval));
+                    assert_eq!((parsed.header, parsed.color, caps.guid), (expected_header, expected_type_color, expected_guid));
+                    assert_eq!((caps.MinFrameInterval, caps.MaxFrameInterval), (interval, interval));
+                    // SAFETY: Frees the caller-owned type (format block, then struct).
+                    unsafe {
+                        drop(MediaType(core::ptr::read(mt)));
+                        CoTaskMemFree(Some(mt.cast()));
+                    }
                 }
             }
 
@@ -263,5 +261,184 @@ mod tests {
         // SAFETY: Valid pointers for the export.
         assert_eq!(unsafe { DllGetClassObject(&missing, &IClassFactory::IID, &mut unknown) }, CLASS_E_CLASSNOTAVAILABLE);
         assert!(unknown.is_null());
+    }
+
+    #[windows_core::implement(windows::Win32::Media::DirectShow::IPin, windows::Win32::Media::DirectShow::IMemInputPin)]
+    struct MockReceiver;
+
+    impl windows::Win32::Media::DirectShow::IPin_Impl for MockReceiver_Impl {
+        fn Connect(&self, _preceivepin: windows_core::Ref<IPin>, _pmt: *const AM_MEDIA_TYPE) -> windows_core::Result<()> {
+            Err(windows::Win32::Foundation::E_NOTIMPL.into())
+        }
+        fn ReceiveConnection(&self, _pconnector: windows_core::Ref<IPin>, _pmt: *const AM_MEDIA_TYPE) -> windows_core::Result<()> {
+            Ok(())
+        }
+        fn Disconnect(&self) -> windows_core::Result<()> {
+            Ok(())
+        }
+        fn ConnectedTo(&self) -> windows_core::Result<IPin> {
+            Err(windows::Win32::Foundation::E_NOTIMPL.into())
+        }
+        fn ConnectionMediaType(&self, _pmt: *mut AM_MEDIA_TYPE) -> windows_core::Result<()> {
+            Err(windows::Win32::Foundation::E_NOTIMPL.into())
+        }
+        fn QueryPinInfo(&self, _pinfo: *mut windows::Win32::Media::DirectShow::PIN_INFO) -> windows_core::Result<()> {
+            Err(windows::Win32::Foundation::E_NOTIMPL.into())
+        }
+        fn QueryDirection(&self) -> windows_core::Result<windows::Win32::Media::DirectShow::PIN_DIRECTION> {
+            Ok(windows::Win32::Media::DirectShow::PINDIR_INPUT)
+        }
+        fn QueryId(&self) -> windows_core::Result<windows_core::PWSTR> {
+            Err(windows::Win32::Foundation::E_NOTIMPL.into())
+        }
+        fn QueryAccept(&self, _pmt: *const AM_MEDIA_TYPE) -> HRESULT {
+            S_OK
+        }
+        fn EnumMediaTypes(&self) -> windows_core::Result<windows::Win32::Media::DirectShow::IEnumMediaTypes> {
+            Err(windows::Win32::Foundation::E_NOTIMPL.into())
+        }
+        fn QueryInternalConnections(&self, _ap_pin: windows_core::OutRef<IPin>, _n_pin: *mut u32) -> windows_core::Result<()> {
+            Err(windows::Win32::Foundation::E_NOTIMPL.into())
+        }
+        fn EndOfStream(&self) -> windows_core::Result<()> {
+            Ok(())
+        }
+        fn BeginFlush(&self) -> windows_core::Result<()> {
+            Ok(())
+        }
+        fn EndFlush(&self) -> windows_core::Result<()> {
+            Ok(())
+        }
+        fn NewSegment(&self, _tstart: i64, _tstop: i64, _drate: f64) -> windows_core::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl windows::Win32::Media::DirectShow::IMemInputPin_Impl for MockReceiver_Impl {
+        fn GetAllocator(&self) -> windows_core::Result<windows::Win32::Media::DirectShow::IMemAllocator> {
+            Err(windows::Win32::Foundation::E_NOTIMPL.into())
+        }
+        fn NotifyAllocator(&self, _pallocator: windows_core::Ref<windows::Win32::Media::DirectShow::IMemAllocator>, _breadonly: windows_core::BOOL) -> windows_core::Result<()> {
+            Ok(())
+        }
+        fn GetAllocatorRequirements(&self) -> windows_core::Result<windows::Win32::Media::DirectShow::ALLOCATOR_PROPERTIES> {
+            Err(windows::Win32::Foundation::E_NOTIMPL.into())
+        }
+        fn Receive(&self, _psample: windows_core::Ref<windows::Win32::Media::DirectShow::IMediaSample>) -> windows_core::Result<()> {
+            Ok(())
+        }
+        fn ReceiveMultiple(&self, _psamples: *const Option<windows::Win32::Media::DirectShow::IMediaSample>, _nsamples: i32) -> windows_core::Result<i32> {
+            Ok(0)
+        }
+        fn ReceiveCanBlock(&self) -> windows_core::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn connect_publishes_color_signaled_and_enforces_connected_color() {
+        use virtualcam_protocol::dshow::{DshowNames, DshowRequest, REQUEST_STATE_CONNECTED, REQUEST_STATE_NONE, guids};
+        use windows::Win32::Media::DirectShow::VFW_E_ALREADY_CONNECTED;
+
+        let _com_guard = COM_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // SAFETY: Test thread joins the MTA.
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let id = virtualcam_protocol::CameraId::from_u128(0x7E57_0001_0000_4000_8000_0000_0000_0000 | u128::from(std::process::id()));
+        let default = VideoFormat::new(PixelFormat::Nv12, 1280, 720, FrameRate::fps(30)).with_color(ColorSpace::BT709);
+        let _record = write_record(id, default);
+        let clsid = GUID::from_u128(id.to_u128());
+
+        let mut factory: *mut c_void = core::ptr::null_mut();
+        // SAFETY: Valid pointers for the export.
+        assert_eq!(unsafe { DllGetClassObject(&clsid, &IClassFactory::IID, &mut factory) }, S_OK);
+        // SAFETY: The export returned one owned IClassFactory reference.
+        let factory = unsafe { IClassFactory::from_raw(factory) };
+        // SAFETY: Valid factory.
+        let filter: IBaseFilter = unsafe { factory.CreateInstance(None) }.expect("create filter");
+        // SAFETY: Valid filter; pin name is NUL-terminated.
+        let pin: IPin = unsafe { filter.FindPin(windows_core::w!("Capture")) }.expect("capture pin");
+        let config: IAMStreamConfig = pin.cast().expect("IAMStreamConfig");
+        let receiver: IPin = MockReceiver.into();
+        let request_name = DshowNames::for_camera(id).request;
+        let read_request = || {
+            let view = crate::win::ReadView::open(&request_name).expect("request view");
+            // SAFETY: Live, aligned request mapping.
+            unsafe { DshowRequest::snapshot(view.as_ptr().cast()) }.expect("request snapshot")
+        };
+
+        // 1. Connecting with VIDEOINFOHEADER2 publishes color_signaled = true and rejects conflicting color updates.
+        let bt601 = VideoFormat::new(PixelFormat::Nv12, 1280, 720, FrameRate::fps(30)).with_color(ColorSpace::BT601);
+        let vih2_bt601 = MediaType::new(&bt601, Header::VideoInfo2).expect("build vih2");
+        // SAFETY: Valid peer pin and owned media type.
+        unsafe { pin.Connect(&receiver, Some(&vih2_bt601.0)) }.expect("connect vih2");
+        // Keep the section open like a live producer so Drop's REQUEST_STATE_NONE remains observable after Disconnect.
+        let _held_request = crate::win::ReadView::open(&request_name).expect("hold request view");
+        let snapshot = read_request();
+        assert_eq!(snapshot.state, REQUEST_STATE_CONNECTED);
+        assert!(snapshot.color_signaled());
+        assert_eq!(snapshot.format.decode().expect("decode"), bt601);
+
+        let mut count = 0;
+        let mut size = 0;
+        // SAFETY: Valid out pointers.
+        unsafe { config.GetNumberOfCapabilities(&mut count, &mut size) }.expect("connected caps count");
+        assert_eq!(count, 1);
+        let mut caps_mt: *mut AM_MEDIA_TYPE = core::ptr::null_mut();
+        let mut caps = VIDEO_STREAM_CONFIG_CAPS::default();
+        // SAFETY: Valid out pointers.
+        unsafe { config.GetStreamCaps(0, &mut caps_mt, (&raw mut caps).cast()) }.expect("connected stream caps");
+        assert_eq!(caps.guid, GUID::from_u128(guids::FORMAT_VIDEO_INFO2));
+        // SAFETY: `caps_mt` is owned.
+        unsafe {
+            assert_eq!(parse(caps_mt).expect("parse connected").header, Header::VideoInfo2);
+            drop(MediaType(core::ptr::read(caps_mt)));
+            CoTaskMemFree(Some(caps_mt.cast()));
+        }
+
+        let vih2_bt709 = MediaType::new(&default, Header::VideoInfo2).expect("build bt709");
+        // SAFETY: Valid media type.
+        assert_eq!(unsafe { pin.QueryAccept(&vih2_bt709.0) }, S_FALSE);
+        // SAFETY: Valid media type.
+        assert_eq!(unsafe { config.SetFormat(&vih2_bt709.0) }.map_err(|e| e.code()), Err(VFW_E_ALREADY_CONNECTED));
+        // SAFETY: Valid connected pin.
+        unsafe { pin.Disconnect() }.expect("disconnect vih2");
+        let snapshot = read_request();
+        assert_eq!((snapshot.state, snapshot.flags), (REQUEST_STATE_NONE, 0));
+
+        // 2. Connecting with VIDEOINFOHEADER clears color_signaled and keeps GetStreamCaps on VIDEOINFOHEADER.
+        let vih1 = MediaType::new(&default, Header::VideoInfo).expect("build vih1");
+        // SAFETY: Valid peer pin and owned media type.
+        unsafe { pin.Connect(&receiver, Some(&vih1.0)) }.expect("connect vih1");
+        let snapshot = read_request();
+        assert_eq!(snapshot.state, REQUEST_STATE_CONNECTED);
+        assert!(!snapshot.color_signaled());
+        let mut caps_mt: *mut AM_MEDIA_TYPE = core::ptr::null_mut();
+        // SAFETY: Valid out pointers.
+        unsafe { config.GetStreamCaps(0, &mut caps_mt, (&raw mut caps).cast()) }.expect("connected vih1 caps");
+        assert_eq!(caps.guid, GUID::from_u128(guids::FORMAT_VIDEO_INFO));
+        // SAFETY: `caps_mt` is owned.
+        unsafe {
+            assert_eq!(parse(caps_mt).expect("parse vih1").header, Header::VideoInfo);
+            drop(MediaType(core::ptr::read(caps_mt)));
+            CoTaskMemFree(Some(caps_mt.cast()));
+        }
+        // SAFETY: Valid connected pin.
+        unsafe { pin.Disconnect() }.expect("disconnect vih1");
+
+        // 3. Unconnected SetFormat preserves explicit colorimetry in GetFormat until SetFormat(null).
+        // SAFETY: Valid media type.
+        unsafe { config.SetFormat(&vih2_bt601.0) }.expect("set preferred format");
+        // SAFETY: Valid GetFormat call.
+        let preferred_mt = unsafe { config.GetFormat() }.expect("get preferred format");
+        // SAFETY: `preferred_mt` is owned.
+        let parsed_preferred = unsafe {
+            let parsed = parse(preferred_mt).expect("parse preferred");
+            drop(MediaType(core::ptr::read(preferred_mt)));
+            CoTaskMemFree(Some(preferred_mt.cast()));
+            parsed
+        };
+        assert_eq!((parsed_preferred.header, parsed_preferred.color), (Header::VideoInfo2, Some(ColorSpace::BT601)));
+        // SAFETY: Null clears the preferred format.
+        unsafe { config.SetFormat(core::ptr::null()) }.expect("clear preferred");
     }
 }

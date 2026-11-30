@@ -190,7 +190,7 @@ impl ManagedMfBackend {
             _section: section,
             pipe,
             frame_event,
-            next_liveness_check: Instant::now() + LIVENESS_PERIOD,
+            next_liveness_check: Instant::now(),
             requested: None,
         }))
     }
@@ -235,12 +235,15 @@ impl ManagedMfBackend {
         virtualcam_protocol::delivery::requested_format(self.format.format(), self.session.as_ref().and_then(|session| session.requested))
     }
 
-    /// Active consumer negotiation for Media Foundation (colorimetry is always signaled in MF media types).
+    /// Active consumer negotiation for Media Foundation.
+    ///
+    /// Colorimetry is signaled in MF media types unless the configured `ColorSpace` is all unspecified.
     pub(crate) fn consumer_negotiation(&self) -> Option<ConsumerNegotiation> {
         let session = self.session.as_ref()?;
+        let format = session.requested.unwrap_or_else(|| self.format.format());
         Some(ConsumerNegotiation {
-            format: session.requested.unwrap_or_else(|| self.format.format()),
-            color_signaled: true,
+            format,
+            color_signaled: format.color != virtualcam_protocol::ColorSpace::default(),
         })
     }
 
