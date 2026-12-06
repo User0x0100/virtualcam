@@ -1,10 +1,10 @@
 use core::cell::Cell;
 use core::marker::PhantomData;
 
-#[cfg(windows)]
+#[cfg(all(windows, any(feature = "directshow", feature = "media-foundation")))]
 use virtualcam_protocol::ValidatedFormat;
 
-#[cfg(windows)]
+#[cfg(all(windows, any(feature = "directshow", feature = "media-foundation")))]
 use crate::ManagedCameraId;
 #[cfg(windows)]
 use crate::backend::Backend;
@@ -66,22 +66,22 @@ impl VirtualCamera {
     }
 
     /// Opens one managed DirectShow producer session; reached through
-    /// [`crate::ManagedCameraManager::open`] after registration checks.
-    #[cfg(windows)]
+    /// `ManagedCameraManager::open` after registration checks.
+    #[cfg(all(windows, feature = "directshow"))]
     pub(crate) fn open_managed_dshow(id: ManagedCameraId, format: ValidatedFormat) -> Result<Self> {
         let backend = Backend::open_managed_dshow(id, format)?;
         Ok(Self::managed(CameraType::ManagedDirectShow, id, format, backend))
     }
 
     /// Opens one managed Media Foundation producer session; reached through
-    /// [`crate::ManagedCameraManager::open`] after registration checks.
-    #[cfg(windows)]
+    /// `ManagedCameraManager::open` after registration checks.
+    #[cfg(all(windows, feature = "media-foundation"))]
     pub(crate) fn open_managed_mf(id: ManagedCameraId, format: ValidatedFormat, rendezvous_id: &str) -> Result<Self> {
         let backend = Backend::open_managed_mf(id, format, rendezvous_id)?;
         Ok(Self::managed(CameraType::ManagedMediaFoundation, id, format, backend))
     }
 
-    #[cfg(windows)]
+    #[cfg(all(windows, any(feature = "directshow", feature = "media-foundation")))]
     pub(crate) fn managed(camera_type: CameraType, id: ManagedCameraId, format: ValidatedFormat, backend: Backend) -> Self {
         trace_debug!(camera_type = ?camera_type, camera_id = %id, format = %format.format(), "managed virtual camera opened");
         #[cfg(not(feature = "tracing"))]
@@ -202,7 +202,7 @@ impl VirtualCamera {
     /// Managed Media Foundation: the mode Frame Server's consumers selected
     /// (one of the camera's declared formats), reported by the source and
     /// polled with the session's liveness check. Until the producer reopens
-    /// in it with [`crate::ManagedCameraManager::open`], frames written in
+    /// in it with `ManagedCameraManager::open`, frames written in
     /// another mode are delivered as black: the source never converts.
     pub fn requested_format(&self) -> Option<VideoFormat> {
         if self.closed {

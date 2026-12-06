@@ -1,7 +1,7 @@
-#[cfg(windows)]
-use virtualcam::CameraType;
+#[cfg(any(feature = "directshow", feature = "media-foundation"))]
+use virtualcam::AppId;
 use virtualcam::{
-    AppId, ColorSpace, ConsumerNegotiation, Error, FormatError, FrameRate, ObsOptions, PixelFormat, UnityCaptureFormat, UnityCaptureMirrorMode, UnityCaptureOptions, UnityCaptureResizeMode, VideoFormat, VirtualCamera,
+    CameraType, ColorSpace, ConsumerNegotiation, Error, FormatError, FrameRate, ObsOptions, PixelFormat, UnityCaptureFormat, UnityCaptureMirrorMode, UnityCaptureOptions, UnityCaptureResizeMode, VideoFormat, VirtualCamera,
 };
 
 #[test]
@@ -34,8 +34,11 @@ fn managed_formats_cover_common_yuv_and_rgb_encodings() {
     assert!(copied.color_signaled);
     assert_eq!(copied.format.color, ColorSpace::BT2100_PQ);
     assert_eq!(VideoFormat::new(PixelFormat::Rgba8, 2, 2, FrameRate::fps(30)).validate().map(|_| ()), Err(FormatError::UnsupportedPixelFormat));
-    assert_eq!(AppId::new("com.example.app").map(|id| id.to_string()), Ok("com.example.app".into()));
-    assert_eq!("bad id".parse::<AppId>(), Err(Error::InvalidAppId));
+    #[cfg(any(feature = "directshow", feature = "media-foundation"))]
+    {
+        assert_eq!(AppId::new("com.example.app").map(|id| id.to_string()), Ok("com.example.app".into()));
+        assert_eq!("bad id".parse::<AppId>(), Err(Error::InvalidAppId));
+    }
 }
 
 #[test]
@@ -57,6 +60,7 @@ fn backend_options_are_independent_and_match_upstream_defaults() {
 fn cameras_can_move_to_a_dedicated_producer_thread() {
     fn assert_send<T: Send>() {}
     assert_send::<VirtualCamera>();
+    #[cfg(any(feature = "directshow", feature = "media-foundation"))]
     assert_send::<virtualcam::ManagedCameraManager>();
 }
 
@@ -111,4 +115,31 @@ fn cuda_stream_round_trips_opaque_raw_handle() {
     // SAFETY: The opaque sentinel is never submitted to CUDA in this API test.
     let stream = unsafe { CudaStream::from_raw(raw) };
     assert_eq!(stream.as_raw(), raw);
+}
+
+#[cfg(feature = "directshow")]
+#[test]
+fn directshow_public_types_are_available_independently() {
+    use virtualcam::{DirectShowRegistration, ManagedBackend, ManagedCameraManager, ManagedCameraRegistration, RegistrationScope};
+
+    let reg = DirectShowRegistration::new("DS Cam");
+    assert_eq!(reg.scope, RegistrationScope::CurrentUser);
+    assert_eq!(ManagedBackend::DirectShow, ManagedBackend::DirectShow);
+    assert_eq!(CameraType::ManagedDirectShow, CameraType::ManagedDirectShow);
+    let wrapped: ManagedCameraRegistration = reg.into();
+    assert!(matches!(wrapped, ManagedCameraRegistration::DirectShow(_)));
+    let _manager = ManagedCameraManager::new().with_dshow_source("virtualcam_dshow.dll");
+}
+
+#[cfg(feature = "media-foundation")]
+#[test]
+fn media_foundation_public_types_are_available_independently() {
+    use virtualcam::{ManagedBackend, ManagedCameraRegistration, MediaFoundationRegistration};
+
+    let default = VideoFormat::new(PixelFormat::Nv12, 1280, 720, FrameRate::fps(30));
+    let reg = MediaFoundationRegistration::single("MF Cam", default);
+    assert_eq!(ManagedBackend::MediaFoundation, ManagedBackend::MediaFoundation);
+    assert_eq!(CameraType::ManagedMediaFoundation, CameraType::ManagedMediaFoundation);
+    let wrapped: ManagedCameraRegistration = reg.into();
+    assert!(matches!(wrapped, ManagedCameraRegistration::MediaFoundation(_)));
 }

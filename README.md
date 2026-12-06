@@ -332,13 +332,25 @@ The caller guarantees there is no other active producer. `force_open` cannot est
 
 | Platform | Compiles | Runtime behavior |
 | --- | --- | --- |
-| Windows | yes | managed DirectShow and Media Foundation cameras plus OBS and Unity Capture producers |
+| Windows | yes | managed DirectShow and Media Foundation cameras (per enabled feature) plus OBS and Unity Capture producers |
 | Linux | yes | backend-specific open methods return `UnsupportedPlatform` |
 | macOS | yes | backend-specific open methods return `UnsupportedPlatform` |
 
-- default: only the target-specific `windows-sys` dependency on Windows.
-- `cuda`: direct CUDA Runtime FFI; independent of `tracing`.
-- `tracing`: emits open/close, recovery, inactive-consumer, skip, and error events. The crate does not install a subscriber. Without this feature there is no `tracing` dependency or log formatting.
+| Feature | Default | Effect |
+| --- | --- | --- |
+| `directshow` | yes | Enables the managed DirectShow backend (`DirectShowRegistration`, `ManagedBackend::DirectShow`, `CameraType::ManagedDirectShow`) |
+| `media-foundation` | yes | Enables the managed Media Foundation / Frame Server backend (`MediaFoundationRegistration`, `ManagedBackend::MediaFoundation`, `CameraType::ManagedMediaFoundation`, `install_media_foundation_source`). Requires Windows 11 Build 22000+ at runtime (`mfsensorgroup.dll!MFCreateVirtualCamera`) |
+| `cuda` | no | Direct CUDA Runtime D2H FFI (`write_cuda`); independent of virtual-camera backend selection |
+| `tracing` | no | Emits open/close, recovery, inactive-consumer, skip, and error events (no subscriber installed) |
+
+`default = ["directshow", "media-foundation"]`. With `default-features = false`, OBS Virtual Camera and Unity Capture remain available without any managed camera backend. In single-backend builds, `ManagedCameraManager` only sees cameras of the enabled backend (`list()` skips disabled backends; `get()`, `open()`, `rename()`, and `unregister()` return `Error::CameraNotFound` for their IDs).
+
+For Windows 10 targets (where `mfsensorgroup.dll!MFCreateVirtualCamera` does not exist), disable default features and enable only `directshow` (plus `cuda` if needed) so the Media Foundation backend and its imports are excluded at compile time:
+
+```toml
+[dependencies]
+virtualcam = { version = "0.1", default-features = false, features = ["directshow", "cuda"] }
+```
 
 See [UPSTREAM.md](UPSTREAM.md) for pinned protocol sources, exact ABI details, and intentional differences.
 

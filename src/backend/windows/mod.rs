@@ -10,24 +10,32 @@
 //! OBS keeps the OBS-compatible three-slot queue; managed cameras use the
 //! seqlock'd transport v2 ring from `virtualcam-protocol`.
 
+#[cfg(feature = "directshow")]
 mod managed_dshow;
+#[cfg(any(feature = "directshow", feature = "media-foundation"))]
 mod managed_frame;
+#[cfg(feature = "media-foundation")]
 mod managed_mf;
 mod obs;
 mod protocol;
 mod queue_writer;
 mod unity_capture;
 
+#[cfg(any(feature = "directshow", feature = "media-foundation"))]
 use virtualcam_protocol::ValidatedFormat;
 
+#[cfg(feature = "directshow")]
 use self::managed_dshow::ManagedDshowBackend;
+#[cfg(feature = "media-foundation")]
 use self::managed_mf::ManagedMfBackend;
 use self::obs::ObsBackend;
 use self::protocol::unity_capture::ObjectNames;
 use self::unity_capture::UnityCaptureBackend;
+#[cfg(any(feature = "directshow", feature = "media-foundation"))]
+use crate::ManagedCameraId;
 use crate::config::{ValidatedObsOptions, ValidatedUnityCaptureOptions};
 use crate::platform::windows::registry_key_exists;
-use crate::{CameraType, Error, ManagedCameraId, Result, WriteStatus};
+use crate::{CameraType, Error, Result, WriteStatus};
 #[cfg(feature = "cuda")]
 use crate::{CudaStream, cuda};
 
@@ -72,7 +80,9 @@ impl FrameSource<'_> {
 
 pub(crate) enum Backend {
     Obs(ObsBackend),
+    #[cfg(feature = "directshow")]
     ManagedDirectShow(Box<ManagedDshowBackend>),
+    #[cfg(feature = "media-foundation")]
     ManagedMediaFoundation(Box<ManagedMfBackend>),
     UnityCapture(UnityCaptureBackend),
 }
@@ -85,10 +95,12 @@ impl Backend {
         ObsBackend::open(options).map(Self::Obs)
     }
 
+    #[cfg(feature = "directshow")]
     pub(crate) fn open_managed_dshow(id: ManagedCameraId, format: ValidatedFormat) -> Result<Self> {
         ManagedDshowBackend::open(id, format).map(|backend| Self::ManagedDirectShow(Box::new(backend)))
     }
 
+    #[cfg(feature = "media-foundation")]
     pub(crate) fn open_managed_mf(id: ManagedCameraId, format: ValidatedFormat, rendezvous_id: &str) -> Result<Self> {
         ManagedMfBackend::open(id, format, rendezvous_id).map(|backend| Self::ManagedMediaFoundation(Box::new(backend)))
     }
@@ -103,7 +115,9 @@ impl Backend {
     pub(crate) fn is_ready(&mut self) -> Result<bool> {
         match self {
             Self::Obs(backend) => backend.is_ready(),
+            #[cfg(feature = "directshow")]
             Self::ManagedDirectShow(backend) => backend.is_ready(),
+            #[cfg(feature = "media-foundation")]
             Self::ManagedMediaFoundation(backend) => backend.is_ready(),
             Self::UnityCapture(backend) => backend.is_ready(),
         }
@@ -111,17 +125,21 @@ impl Backend {
 
     pub(crate) fn requested_format(&self) -> Option<virtualcam_protocol::VideoFormat> {
         match self {
+            #[cfg(feature = "directshow")]
             Self::ManagedDirectShow(backend) => backend.requested_format(),
+            #[cfg(feature = "media-foundation")]
             Self::ManagedMediaFoundation(backend) => backend.requested_format(),
-            _ => None,
+            Self::Obs(_) | Self::UnityCapture(_) => None,
         }
     }
 
     pub(crate) fn consumer_negotiation(&self) -> Option<virtualcam_protocol::ConsumerNegotiation> {
         match self {
+            #[cfg(feature = "directshow")]
             Self::ManagedDirectShow(backend) => backend.consumer_negotiation(),
+            #[cfg(feature = "media-foundation")]
             Self::ManagedMediaFoundation(backend) => backend.consumer_negotiation(),
-            _ => None,
+            Self::Obs(_) | Self::UnityCapture(_) => None,
         }
     }
 
@@ -141,7 +159,9 @@ impl Backend {
     fn write_frame(&mut self, frame: FrameSource<'_>) -> Result<WriteStatus> {
         match self {
             Self::Obs(backend) => backend.write_frame(frame),
+            #[cfg(feature = "directshow")]
             Self::ManagedDirectShow(backend) => backend.write_frame(frame),
+            #[cfg(feature = "media-foundation")]
             Self::ManagedMediaFoundation(backend) => backend.write_frame(frame),
             Self::UnityCapture(backend) => backend.write_frame(frame),
         }
@@ -150,7 +170,9 @@ impl Backend {
     pub(crate) fn close(&mut self) -> Result<()> {
         match self {
             Self::Obs(backend) => backend.close(),
+            #[cfg(feature = "directshow")]
             Self::ManagedDirectShow(backend) => backend.close(),
+            #[cfg(feature = "media-foundation")]
             Self::ManagedMediaFoundation(backend) => backend.close(),
             Self::UnityCapture(backend) => backend.close(),
         }

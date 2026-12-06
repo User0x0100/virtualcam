@@ -12,9 +12,11 @@ pub enum CameraType {
     Obs,
     /// This crate's independently registered DirectShow camera, whose
     /// producer chooses the runtime format of each session.
+    #[cfg(feature = "directshow")]
     ManagedDirectShow,
     /// This crate's independently registered Media Foundation camera, whose
     /// immutable native mode is fixed at registration.
+    #[cfg(feature = "media-foundation")]
     ManagedMediaFoundation,
     /// The Unity Capture `SharedImageMemory` protocol.
     UnityCapture,

@@ -157,6 +157,7 @@ impl Drop for MappedView {
 }
 
 /// Fills `N` bytes from the system-preferred cryptographic RNG.
+#[cfg(any(feature = "directshow", feature = "media-foundation"))]
 pub(crate) fn random_bytes<const N: usize>() -> Result<[u8; N]> {
     use windows_sys::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
 
@@ -175,6 +176,7 @@ pub(crate) fn random_bytes<const N: usize>() -> Result<[u8; N]> {
 }
 
 /// Returns a random non-zero `u64`.
+#[cfg(feature = "directshow")]
 pub(crate) fn random_nonzero_u64() -> Result<u64> {
     loop {
         let value = u64::from_le_bytes(random_bytes()?);
@@ -185,6 +187,7 @@ pub(crate) fn random_nonzero_u64() -> Result<u64> {
 }
 
 /// `S-1-...` text of the user this process runs as.
+#[cfg(feature = "media-foundation")]
 pub(crate) fn current_user_sid() -> Result<String> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
@@ -220,6 +223,7 @@ pub(crate) fn current_user_sid() -> Result<String> {
 }
 
 /// Creation time of the current process as a `FILETIME` packed into `u64`.
+#[cfg(feature = "directshow")]
 pub(crate) fn current_process_start_time() -> Result<u64> {
     use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
@@ -258,6 +262,7 @@ impl QpcClock {
     }
 
     /// Current time in 100 ns units (the Windows media clock unit).
+    #[cfg(any(feature = "directshow", feature = "media-foundation"))]
     pub(crate) fn now_100ns(self) -> Result<u64> {
         let mut counter = 0_i64;
         // SAFETY: `counter` is writable storage for the API's LARGE_INTEGER.

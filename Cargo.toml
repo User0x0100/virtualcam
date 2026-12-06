@@ -12,8 +12,30 @@ categories = ["multimedia::video", "os::windows-apis"]
 members = [".", "crates/virtualcam-protocol", "crates/virtualcam-dshow", "crates/virtualcam-mf"]
 
 [features]
-default = []
-cuda = []
+default = ["directshow", "media-foundation"]
+directshow = [
+    "dep:windows",
+    # `#[windows::core::interface]` in `src/managed/dshow.rs` expands to `::windows_core`.
+    "dep:windows-core",
+    "windows/Win32_Foundation",
+    "windows/Win32_Media_DirectShow",
+    "windows/Win32_System_Com",
+    "windows-sys/Win32_Security_Cryptography",
+]
+media-foundation = [
+    "dep:windows",
+    "windows/Win32_Foundation",
+    "windows/Win32_Media_MediaFoundation",
+    "windows/Win32_System_Com",
+    "windows/Win32_System_Com_StructuredStorage",
+    "windows/Win32_System_Variant",
+    "windows-sys/Win32_Security_Authorization",
+    "windows-sys/Win32_Security_Cryptography",
+    "windows-sys/Win32_Storage_FileSystem",
+    "windows-sys/Win32_System_IO",
+    "windows-sys/Win32_System_Pipes",
+]
+cuda = ["windows-sys/Win32_System_LibraryLoader"]
 tracing = ["dep:tracing"]
 
 [dependencies]
@@ -24,30 +46,29 @@ tracing = { version = "0.1.41", optional = true, default-features = false, featu
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
-    "Win32_Security_Authorization",
-    "Win32_Security_Cryptography",
-    "Win32_Storage_FileSystem",
     "Win32_System_Com",
-    "Win32_System_IO",
-    "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Performance",
-    "Win32_System_Pipes",
     "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_System_WindowsProgramming",
     "Win32_UI_Shell",
 ] }
-windows-core = "0.62"
-windows = { version = "0.62", features = [
-    "Win32_Foundation",
-    "Win32_Media_DirectShow",
-    "Win32_Media_MediaFoundation",
-    "Win32_System_Com",
-    "Win32_System_Com_StructuredStorage",
-    "Win32_System_Variant",
-] }
+windows = { version = "0.62", optional = true }
+windows-core = { version = "0.62", optional = true }
 
 [target.'cfg(windows)'.dev-dependencies]
 virtualcam-mf = { path = "crates/virtualcam-mf" }
 windows-core = "0.62"
+
+[[example]]
+name = "mf_delivery_bench"
+required-features = ["media-foundation"]
+
+[[test]]
+name = "windows_dshow"
+required-features = ["directshow"]
+
+[[test]]
+name = "windows_mf"
+required-features = ["media-foundation"]

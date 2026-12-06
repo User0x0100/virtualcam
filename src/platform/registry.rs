@@ -38,6 +38,7 @@ impl Key {
     }
 
     /// Opens `path` for reading and writing; `Ok(None)` when it does not exist.
+    #[cfg(feature = "directshow")]
     pub(crate) fn open_writable(hive: Hive, path: &str) -> Result<Option<Self>> {
         Self::open_with(hive, path, KEY_READ | KEY_WRITE)
     }
@@ -88,6 +89,7 @@ impl Key {
     }
 
     /// Reports whether `path` exists.
+    #[cfg(any(feature = "directshow", test))]
     pub(crate) fn exists(hive: Hive, path: &str) -> bool {
         matches!(Self::open(hive, path), Ok(Some(_)))
     }

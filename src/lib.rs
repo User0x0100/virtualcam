@@ -1,6 +1,6 @@
 //! Windows virtual-camera producers and managed DirectShow / Media Foundation sources.
 //!
-//! [`ManagedCameraManager`] registers and manages native Rust DirectShow and
+//! `ManagedCameraManager` registers and manages native Rust DirectShow and
 //! Media Foundation cameras with configurable video formats. The library also
 //! publishes frames to the installed OBS Virtual Camera (NV12) and Unity
 //! Capture (RGBA8 or gamma/linear FP16) shared-memory protocols. Producers
@@ -24,6 +24,9 @@
 //!
 //! # Features
 //!
+//! - `directshow`: enables the managed DirectShow camera backend (in `default`).
+//! - `media-foundation`: enables the managed Media Foundation (Frame Server)
+//!   camera backend (in `default`; requires Windows 11 Build 22000+ at runtime).
 //! - `cuda`: direct CUDA Runtime D2H FFI with no crate-owned staging allocation.
 //! - `tracing`: emits diagnostic `tracing` events; no subscriber is installed.
 //!
@@ -68,6 +71,7 @@ mod config;
 #[cfg(feature = "cuda")]
 mod cuda;
 mod error;
+#[cfg(any(feature = "directshow", feature = "media-foundation"))]
 mod managed;
 #[cfg(windows)]
 mod platform;
@@ -78,6 +82,11 @@ pub use config::{CameraType, ObsOptions, UnityCaptureFormat, UnityCaptureMirrorM
 #[cfg(feature = "cuda")]
 pub use cuda::CudaStream;
 pub use error::{Error, Result};
-pub use managed::{AppId, DirectShowRegistration, ManagedBackend, ManagedCameraId, ManagedCameraInfo, ManagedCameraManager, ManagedCameraRegistration, MediaFoundationRegistration, RegistrationHealth, RegistrationScope};
+#[cfg(feature = "directshow")]
+pub use managed::DirectShowRegistration;
+#[cfg(feature = "media-foundation")]
+pub use managed::MediaFoundationRegistration;
+#[cfg(any(feature = "directshow", feature = "media-foundation"))]
+pub use managed::{AppId, ManagedBackend, ManagedCameraId, ManagedCameraInfo, ManagedCameraManager, ManagedCameraRegistration, RegistrationHealth, RegistrationScope};
 pub use status::WriteStatus;
 pub use virtualcam_protocol::{ColorMatrix, ColorPrimaries, ColorRange, ColorSpace, ConsumerNegotiation, FormatError, FrameRate, PixelFormat, TransferFunction, VideoFormat};

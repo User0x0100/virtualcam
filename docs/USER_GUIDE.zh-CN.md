@@ -1,7 +1,7 @@
 # virtualcam 使用说明书
 
 适用版本：`virtualcam` 0.1.0（当前源码）
-平台：Windows 10/11 x64
+平台：Windows 10/11 x64（Media Foundation 虚拟摄像头需 Windows 11 Build 22000+；Windows 10 部署请仅启用 `directshow` feature）
 
 ---
 
@@ -83,14 +83,22 @@ cargo build --release --example managed_camera
 
 ```toml
 [dependencies]
+# 默认同时启用 directshow 与 media-foundation
 virtualcam = { path = "../virtualcam" }               # 或 git 依赖
-# virtualcam = { path = "../virtualcam", features = ["cuda", "tracing"] }
+
+# 仅启用 DirectShow + CUDA（适用于 Windows 10 部署，不引入 MFCreateVirtualCamera）
+# virtualcam = { path = "../virtualcam", default-features = false, features = ["directshow", "cuda"] }
 ```
 
 可选 feature：
 
-- `cuda`：启用 `write_cuda`（设备显存直接 D2H 到共享内存）。
+- `directshow`（默认启用）：启用自有 DirectShow 虚拟摄像头后端（`DirectShowRegistration` 等）。
+- `media-foundation`（默认启用）：启用自有 Media Foundation / Frame Server 后端（`MediaFoundationRegistration` 等，依赖 Windows 11 的 `mfsensorgroup.dll!MFCreateVirtualCamera`）。
+- `cuda`：启用 `write_cuda`（设备显存直接 D2H 到共享内存），不隐式启用任何虚拟摄像头后端。
 - `tracing`：输出 `tracing` 调试/警告事件；不开启时零开销。
+- `default-features = false`：不启用自有摄像头后端时，仍可使用 OBS Virtual Camera 与 Unity Capture 协议。
+
+注：仅启用单个自有后端时，`ManagedCameraManager` 仅对已启用后端的摄像头可见（`list()` 会跳过未启用后端的记录，对其 ID 调用 `get()` / `open()` / `rename()` / `unregister()` 会返回 `Error::CameraNotFound`）。
 
 ## 4. 部署与安装
 

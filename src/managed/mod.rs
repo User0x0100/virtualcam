@@ -31,11 +31,11 @@ use crate::{Error, FrameRate, PixelFormat, Result, VideoFormat, VirtualCamera};
 
 #[cfg(windows)]
 mod com;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "directshow"))]
 mod dshow;
 #[cfg(windows)]
 pub(crate) mod metadata;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "media-foundation"))]
 mod mf;
 
 /// Application tag that groups the managed cameras one program registered.
@@ -81,8 +81,10 @@ impl core::str::FromStr for AppId {
 #[non_exhaustive]
 pub enum ManagedBackend {
     /// In-process DirectShow source filter (`virtualcam_dshow.dll`).
+    #[cfg(feature = "directshow")]
     DirectShow,
     /// Frame Server custom media source (`virtualcam_mf.dll`).
+    #[cfg(feature = "media-foundation")]
     MediaFoundation,
 }
 
@@ -97,6 +99,7 @@ pub enum RegistrationScope {
 }
 
 /// Registration request for a DirectShow camera.
+#[cfg(feature = "directshow")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DirectShowRegistration {
     /// Friendly name shown by camera enumerators.
@@ -121,6 +124,7 @@ pub struct DirectShowRegistration {
     pub frame_rates: Vec<FrameRate>,
 }
 
+#[cfg(feature = "directshow")]
 impl DirectShowRegistration {
     /// A per-user camera without an idle default format.
     pub fn new(name: impl Into<String>) -> Self {
@@ -135,6 +139,7 @@ impl DirectShowRegistration {
 }
 
 /// Registration request for a Media Foundation camera.
+#[cfg(feature = "media-foundation")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MediaFoundationRegistration {
     /// Friendly name; unique among this user's Media Foundation cameras.
@@ -152,6 +157,7 @@ pub struct MediaFoundationRegistration {
     pub pixel_formats: Vec<PixelFormat>,
 }
 
+#[cfg(feature = "media-foundation")]
 impl MediaFoundationRegistration {
     /// A camera offering `pixel_formats`, defaulting to `default_format`.
     pub fn new(name: impl Into<String>, default_format: VideoFormat, pixel_formats: impl IntoIterator<Item = PixelFormat>) -> Self {
@@ -200,17 +206,21 @@ impl MediaFoundationRegistration {
 #[non_exhaustive]
 pub enum ManagedCameraRegistration {
     /// See [`DirectShowRegistration`].
+    #[cfg(feature = "directshow")]
     DirectShow(DirectShowRegistration),
     /// See [`MediaFoundationRegistration`].
+    #[cfg(feature = "media-foundation")]
     MediaFoundation(MediaFoundationRegistration),
 }
 
+#[cfg(feature = "directshow")]
 impl From<DirectShowRegistration> for ManagedCameraRegistration {
     fn from(value: DirectShowRegistration) -> Self {
         Self::DirectShow(value)
     }
 }
 
+#[cfg(feature = "media-foundation")]
 impl From<MediaFoundationRegistration> for ManagedCameraRegistration {
     fn from(value: MediaFoundationRegistration) -> Self {
         Self::MediaFoundation(value)
@@ -242,11 +252,11 @@ pub struct ManagedCameraInfo {
     /// DirectShow idle default format, or the Media Foundation default format.
     pub format: Option<VideoFormat>,
     /// Offered pixel formats, in declaration order: the DirectShow
-    /// [`DirectShowRegistration::pixel_formats`] list, or the Media Foundation
+    /// `DirectShowRegistration::pixel_formats` list, or the Media Foundation
     /// declared format set (the default format's pixel format among them).
     pub pixel_formats: Vec<PixelFormat>,
     /// DirectShow offered frame rates (see
-    /// [`DirectShowRegistration::frame_rates`]); empty for Media Foundation,
+    /// `DirectShowRegistration::frame_rates`); empty for Media Foundation,
     /// whose modes all use the default format's rate.
     pub frame_rates: Vec<FrameRate>,
     /// Registration completeness.
@@ -260,6 +270,7 @@ pub struct ManagedCameraInfo {
 #[derive(Clone, Debug, Default)]
 pub struct ManagedCameraManager {
     app_id: Option<AppId>,
+    #[cfg(feature = "directshow")]
     dshow_source: Option<PathBuf>,
 }
 
@@ -274,11 +285,16 @@ impl ManagedCameraManager {
     /// `app_id`, and list/get/open/rename/unregister only see cameras with
     /// that tag (others report [`Error::CameraNotFound`]).
     pub fn for_app(app_id: AppId) -> Self {
-        Self { app_id: Some(app_id), ..Self::default() }
+        Self {
+            app_id: Some(app_id),
+            #[cfg(feature = "directshow")]
+            dshow_source: None,
+        }
     }
 
     /// Overrides the DirectShow source DLL registered for new cameras.
     /// Defaults to `virtualcam_dshow.dll` next to the current executable.
+    #[cfg(feature = "directshow")]
     pub fn with_dshow_source(mut self, path: impl Into<PathBuf>) -> Self {
         self.dshow_source = Some(path.into());
         self
@@ -293,6 +309,7 @@ impl ManagedCameraManager {
     pub fn register(&self, registration: impl Into<ManagedCameraRegistration>) -> Result<ManagedCameraInfo> {
         let registration = registration.into();
         match &registration {
+            #[cfg(feature = "directshow")]
             ManagedCameraRegistration::DirectShow(r) => {
                 validate_name(&r.name)?;
                 if let Some(format) = r.default_format {
@@ -305,6 +322,7 @@ impl ManagedCameraManager {
                     return Err(virtualcam_protocol::FormatError::InvalidFrameRate.into());
                 }
             }
+            #[cfg(feature = "media-foundation")]
             ManagedCameraRegistration::MediaFoundation(r) => {
                 validate_name(&r.name)?;
                 r.formats()?;
@@ -357,6 +375,7 @@ impl ManagedCameraManager {
     /// registered; needs an elevated process. Frame Server loads the DLL as
     /// Local Service, so place it where that account can read it (for
     /// example under Program Files), never in a user profile.
+    #[cfg(feature = "media-foundation")]
     pub fn install_media_foundation_source(path: impl AsRef<std::path::Path>) -> Result<()> {
         #[cfg(windows)]
         {
@@ -375,6 +394,7 @@ impl ManagedCameraManager {
     /// cameras. Cameras of other Windows users cannot be enumerated here;
     /// pass `other_users_cleaned = true` only after they were removed (each
     /// user unregisters their own), otherwise the source stays installed.
+    #[cfg(feature = "media-foundation")]
     pub fn uninstall_media_foundation_source(other_users_cleaned: bool) -> Result<()> {
         #[cfg(windows)]
         {
@@ -388,6 +408,7 @@ impl ManagedCameraManager {
     }
 
     /// The installed Media Foundation source DLL, if any.
+    #[cfg(feature = "media-foundation")]
     pub fn media_foundation_source() -> Option<PathBuf> {
         #[cfg(windows)]
         {
@@ -427,6 +448,7 @@ fn validate_name(name: &str) -> Result<()> {
 /// advertised to consumers, so a request must agree with them: it resolves to
 /// the declared format only when the geometry matches, and a differing
 /// colorimetry is rejected rather than replaced behind the caller's back.
+#[cfg(all(feature = "media-foundation", any(windows, test)))]
 fn media_foundation_session_format(default: VideoFormat, declared: &[PixelFormat], requested: VideoFormat) -> Result<VideoFormat> {
     if requested.color != default.color {
         return Err(Error::FormatMismatch);
@@ -440,16 +462,23 @@ fn media_foundation_session_format(default: VideoFormat, declared: &[PixelFormat
 
 #[cfg(windows)]
 mod imp {
+    #[cfg(feature = "directshow")]
     use std::path::{Path, PathBuf};
 
+    #[cfg(feature = "directshow")]
     use virtualcam_protocol::{FrameRate, PixelFormat};
     use windows_sys::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 
-    use super::metadata::{CameraRecord, history_path};
+    use super::metadata::CameraRecord;
+    #[cfg(feature = "directshow")]
+    use super::metadata::history_path;
     use super::*;
+    #[cfg(feature = "directshow")]
     use crate::CameraType;
-    use crate::platform::registry::{Hive, Key};
+    use crate::platform::registry::Hive;
+    #[cfg(feature = "directshow")]
+    use crate::platform::registry::Key;
     use crate::platform::windows::{OwnedHandle, random_bytes, wide_nul};
 
     /// Cross-process, cross-session serialization of every mutation.
@@ -482,6 +511,7 @@ mod imp {
         }
     }
 
+    #[cfg(feature = "directshow")]
     const fn hive_of(scope: RegistrationScope) -> Hive {
         match scope {
             RegistrationScope::CurrentUser => Hive::CurrentUser,
@@ -519,7 +549,9 @@ mod imp {
 
     fn health(record: &CameraRecord) -> RegistrationHealth {
         let result = match record.backend {
+            #[cfg(feature = "directshow")]
             ManagedBackend::DirectShow => dshow::health(record.hive, record.id, record.source_path.as_deref()),
+            #[cfg(feature = "media-foundation")]
             ManagedBackend::MediaFoundation => mf::health(record),
         };
         match result {
@@ -550,7 +582,7 @@ mod imp {
     pub(crate) fn new_camera_id() -> Result<ManagedCameraId> {
         loop {
             let id = ManagedCameraId::from_random_bytes(random_bytes()?);
-            if !id.is_nil() && CameraRecord::read(Hive::CurrentUser, id)?.is_none() && CameraRecord::read(Hive::LocalMachine, id)?.is_none() {
+            if !id.is_nil() && !CameraRecord::exists(Hive::CurrentUser, id)? && !CameraRecord::exists(Hive::LocalMachine, id)? {
                 return Ok(id);
             }
         }
@@ -558,6 +590,7 @@ mod imp {
 
     /// Resolves the DirectShow source to an absolute local path suitable for
     /// `InprocServer32`.
+    #[cfg(feature = "directshow")]
     fn dshow_source(manager: &ManagedCameraManager) -> Result<String> {
         let path = match &manager.dshow_source {
             Some(path) => path.clone(),
@@ -587,6 +620,7 @@ mod imp {
     pub(super) fn register(manager: &ManagedCameraManager, registration: ManagedCameraRegistration) -> Result<ManagedCameraInfo> {
         let _lock = ManagementLock::acquire()?;
         let record = match registration {
+            #[cfg(feature = "directshow")]
             ManagedCameraRegistration::DirectShow(request) => {
                 let hive = hive_of(request.scope);
                 check_name_free(ManagedBackend::DirectShow, hive, &request.name, None)?;
@@ -601,7 +635,9 @@ mod imp {
                     pixel_formats: request.pixel_formats,
                     frame_rates: request.frame_rates,
                     source_path: Some(source.clone()),
+                    #[cfg(feature = "media-foundation")]
                     rendezvous_id: None,
+                    #[cfg(feature = "media-foundation")]
                     symbolic_link: None,
                 };
                 dshow::register(hive, record.id, &record.name, Path::new(&source))?;
@@ -611,6 +647,7 @@ mod imp {
                 }
                 record
             }
+            #[cfg(feature = "media-foundation")]
             ManagedCameraRegistration::MediaFoundation(request) => {
                 check_name_free(ManagedBackend::MediaFoundation, Hive::CurrentUser, &request.name, None)?;
                 mf::register(manager.app_id.clone(), request)?
@@ -623,11 +660,16 @@ mod imp {
         let _lock = ManagementLock::acquire()?;
         let record = find(manager, id)?;
         match record.backend {
+            #[cfg(feature = "directshow")]
             ManagedBackend::DirectShow => dshow::unregister(record.hive, id)?,
+            #[cfg(feature = "media-foundation")]
             ManagedBackend::MediaFoundation => mf::unregister(&record)?,
         }
         CameraRecord::delete(record.hive, id)?;
-        let _ = Key::delete_tree(Hive::CurrentUser, &history_path(id));
+        #[cfg(feature = "directshow")]
+        if record.backend == ManagedBackend::DirectShow {
+            let _ = Key::delete_tree(Hive::CurrentUser, &history_path(id));
+        }
         Ok(())
     }
 
@@ -636,6 +678,7 @@ mod imp {
         let record = find(manager, id)?;
         check_name_free(record.backend, record.hive, name, Some(id))?;
         let record = match record.backend {
+            #[cfg(feature = "directshow")]
             ManagedBackend::DirectShow => {
                 dshow::rename(record.hive, id, name)?;
                 if let Err(error) = record.set_name(name) {
@@ -644,6 +687,7 @@ mod imp {
                 }
                 CameraRecord { name: name.to_owned(), ..record }
             }
+            #[cfg(feature = "media-foundation")]
             ManagedBackend::MediaFoundation => mf::rename(&record, name)?,
         };
         Ok(info(&record))
@@ -663,10 +707,12 @@ mod imp {
             return Err(Error::RegistrationDegraded { detail });
         }
         match record.backend {
+            #[cfg(feature = "directshow")]
             ManagedBackend::DirectShow => {
                 let format = format.or(record.format).unwrap_or_else(|| VideoFormat::new(PixelFormat::Nv12, 640, 480, FrameRate::fps(30)));
                 VirtualCamera::open_managed_dshow(id, format.validate()?)
             }
+            #[cfg(feature = "media-foundation")]
             ManagedBackend::MediaFoundation => {
                 let default = record.format.ok_or(Error::RegistrationDegraded { detail: "default format is missing" })?;
                 let selected = media_foundation_session_format(default, &record.pixel_formats, format.unwrap_or(default))?;
@@ -702,6 +748,7 @@ mod imp {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "media-foundation")]
     use virtualcam_protocol::{ColorMatrix, ColorPrimaries, ColorRange, ColorSpace, TransferFunction};
 
     use super::*;
@@ -731,6 +778,18 @@ mod tests {
         assert_eq!(ManagedCameraManager::new().app_id(), None);
     }
 
+    #[cfg(feature = "directshow")]
+    #[test]
+    fn directshow_registration_defaults_to_per_user_and_empty_lists() {
+        let reg = DirectShowRegistration::new("Studio Cam");
+        assert_eq!(reg.name, "Studio Cam");
+        assert_eq!(reg.scope, RegistrationScope::CurrentUser);
+        assert_eq!(reg.default_format, None);
+        assert!(reg.pixel_formats.is_empty());
+        assert!(reg.frame_rates.is_empty());
+    }
+
+    #[cfg(feature = "media-foundation")]
     #[test]
     fn media_foundation_registrations_declare_a_consistent_format_set() {
         let default = VideoFormat::new(PixelFormat::Nv12, 1280, 720, FrameRate::fps(30));
@@ -752,6 +811,7 @@ mod tests {
         assert_eq!(MediaFoundationRegistration::new("Cam", odd, [PixelFormat::Yuy2, PixelFormat::Nv12]).formats(), Err(Error::InvalidDimensions));
     }
 
+    #[cfg(feature = "media-foundation")]
     #[test]
     fn media_foundation_registrations_accept_only_the_five_yuv_formats() {
         let default = VideoFormat::new(PixelFormat::Nv12, 1280, 720, FrameRate::fps(30));
@@ -774,6 +834,7 @@ mod tests {
         assert!(PixelFormat::Rgb24.is_managed() && PixelFormat::Bgra32.is_managed());
     }
 
+    #[cfg(feature = "media-foundation")]
     #[test]
     fn media_foundation_sessions_require_the_registered_colorimetry() {
         let default = VideoFormat::new(PixelFormat::Nv12, 1280, 720, FrameRate::fps(30)).with_color(ColorSpace::BT709);

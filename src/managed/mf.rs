@@ -18,7 +18,7 @@ use windows::Win32::Media::MediaFoundation::{
     MFVirtualCameraLifetime_System, MFVirtualCameraType_SoftwareCameraSource,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
-use windows_core::{GUID, HSTRING, Interface, PWSTR};
+use windows::core::{GUID, HSTRING, Interface, PWSTR};
 
 use super::com::{ComApartment, hresult_error};
 use super::metadata::CameraRecord;
@@ -105,7 +105,7 @@ pub(crate) fn configure_attributes(attributes: &IMFAttributes, id: ManagedCamera
     let wire = default_format.to_wire()?.to_bytes();
     let formats = encode_pixel_formats(pixel_formats);
     // SAFETY: Plain attribute writes on a live store.
-    let result: windows_core::Result<()> = unsafe {
+    let result: windows::core::Result<()> = unsafe {
         (|| {
             attributes.SetString(&key(ATTR_CAMERA_ID), &HSTRING::from(id.to_string()))?;
             attributes.SetString(&key(ATTR_RENDEZVOUS_ID), &HSTRING::from(rendezvous_id))?;
@@ -210,6 +210,7 @@ pub(super) fn register(app_id: Option<AppId>, request: MediaFoundationRegistrati
         format: Some(request.default_format),
         pixel_formats,
         frame_rates: Vec::new(),
+        #[cfg(feature = "directshow")]
         source_path: None,
         rendezvous_id: Some(rendezvous_id),
         symbolic_link,
