@@ -6,7 +6,7 @@
 //! mapping. All objects live in the session-local namespace (see
 //! `virtualcam_protocol::dshow`).
 //!
-//! //! Every published frame also sets the session's auto-reset frame event, so
+//! Every published frame also sets the session's auto-reset frame event, so
 //! the (single) consumer graph delivers it immediately instead of on its
 //! own timer. The connected consumer's negotiated format and color signaling
 //! state arrive through the request mapping (`DshowRequest`); acting on them
@@ -274,15 +274,6 @@ impl Drop for ManagedDshowBackend {
     }
 }
 
-/// Decodes the last format a producer published for `id` (DirectShow idle mode).
-#[cfg(test)]
-pub(crate) fn last_format(id: ManagedCameraId) -> Option<virtualcam_protocol::VideoFormat> {
-    use virtualcam_protocol::WireVideoFormat;
-    let key = Key::open(Hive::CurrentUser, &history_path(id)).ok()??;
-    let bytes = key.get_binary(values::LAST_FORMAT).ok()??;
-    WireVideoFormat::from_bytes(&bytes).and_then(WireVideoFormat::decode).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use virtualcam_protocol::dshow::CONTROL_STATE_STOPPED;
@@ -291,6 +282,7 @@ mod tests {
     use windows_sys::Win32::System::Memory::{FILE_MAP_READ, OpenFileMappingW};
 
     use super::*;
+    use crate::managed::metadata::last_format;
 
     fn names(suffix: &str) -> DshowNames {
         DshowNames::with_base(format!("Local\\VirtualCamRustManaged2_{}_{suffix}", std::process::id()))

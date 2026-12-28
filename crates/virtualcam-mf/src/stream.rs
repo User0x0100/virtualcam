@@ -294,8 +294,8 @@ impl MediaStream {
     /// mode, or writes black, into `buffer` as `output`, honoring its pitch,
     /// which may differ from the tight layout and may be negative for
     /// bottom-up RGB.
-    /// Returns the `(ring generation, sequence)` of the processed producer
-    /// frame, even when a frame in another mode is delivered as black.
+    /// Returns the `(ring generation, sequence)` of a copied producer frame,
+    /// or `None` when black was written.
     fn fill(&self, buffer: &IMFMediaBuffer, output: &ValidatedFormat) -> windows_core::Result<Option<(u64, u64)>> {
         if let Ok(buffer2) = buffer.cast::<IMF2DBuffer2>() {
             let (mut scanline0, mut pitch, mut start, mut length) = (core::ptr::null_mut(), 0_i32, core::ptr::null_mut(), 0_u32);
@@ -368,10 +368,10 @@ impl MediaStream {
                 && unsafe { copy_frame(src, producing.layout(), destination, &layout, flip) }.is_ok();
         });
         let frame = match outcome {
-            Some((generation, ReadOutcome::Frame { sequence, .. })) => Some((generation, sequence)),
+            Some((generation, ReadOutcome::Frame { sequence, .. })) if copied => Some((generation, sequence)),
             _ => None,
         };
-        if !copied || frame.is_none() {
+        if frame.is_none() {
             fill_black(destination, &layout, format.pixel_format, format.color.is_full_range(format.pixel_format)).map_err(|_| invalid())?;
         }
         Ok(frame)
@@ -379,7 +379,8 @@ impl MediaStream {
 
     /// When the oldest pending request may be answered (see the module docs).
     fn due(&self, inner: &mut StreamInner, now: u64) -> u64 {
-        inner.delivery.due(now, self.transport.latest_frame(), self.interval_100ns)
+        let output = self.offers[inner.output].0.format();
+        inner.delivery.due(now, self.transport.latest_frame(output), self.interval_100ns)
     }
 
     /// Answers the oldest pending request with a filled sample.
@@ -426,8 +427,9 @@ impl MediaStream {
                 return;
             }
             let (frame, timed) = if inner.state == MF_STREAM_STATE_RUNNING && !inner.pending.is_empty() {
-                // Keep this session's event alive across the wait, even on detach.
-                let frame = self.transport.frame_event();
+                // Keep a matching session's event alive across the wait, even on detach.
+                let output = self.offers[inner.output].0.format();
+                let frame = self.transport.frame_event(output);
                 let now = now_100ns();
                 let due = self.due(&mut inner, now);
                 if due <= now {

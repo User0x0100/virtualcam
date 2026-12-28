@@ -15,7 +15,8 @@ pub enum CameraType {
     #[cfg(feature = "directshow")]
     ManagedDirectShow,
     /// This crate's independently registered Media Foundation camera, whose
-    /// immutable native mode is fixed at registration.
+    /// immutable declared format set (default format plus selectable YUV
+    /// pixel formats) is fixed at registration.
     #[cfg(feature = "media-foundation")]
     ManagedMediaFoundation,
     /// The Unity Capture `SharedImageMemory` protocol.

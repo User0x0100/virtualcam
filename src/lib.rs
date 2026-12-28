@@ -3,9 +3,10 @@
 //! `ManagedCameraManager` registers and manages native Rust DirectShow and
 //! Media Foundation cameras with configurable video formats. The library also
 //! publishes frames to the installed OBS Virtual Camera (NV12) and Unity
-//! Capture (RGBA8 or gamma/linear FP16) shared-memory protocols. Producers
-//! do not resize or convert frames; Media Foundation sources can convert
-//! NV12/I420 to YUY2 for consumers that select that format.
+//! Capture (RGBA8 or gamma/linear FP16) shared-memory protocols. Neither
+//! producers nor sources resize or convert frames; a consumer that negotiates
+//! a mode the producer is not writing sees black until the producer reopens
+//! in [`VirtualCamera::requested_format`].
 //!
 //! Windows is the only functional platform in this release. The public API is
 //! intentionally platform-neutral, so Linux and macOS applications still compile;

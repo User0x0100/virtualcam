@@ -84,6 +84,9 @@ pub(crate) struct Connection {
 
 pub(crate) struct State {
     pub(crate) filter_state: FILTER_STATE,
+    /// Incremented on every `Run` so a downstream refusal from an earlier run
+    /// does not block resumption after `Pause` -> `Run`.
+    pub(crate) run_epoch: u64,
     /// `tStart` passed to `Run`, in reference-clock time.
     pub(crate) start_time: i64,
     /// QPC (100 ns) at `Run`, for graphs without a reference clock.
@@ -114,18 +117,20 @@ impl Shared {
         self.transport.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The current format: an explicit `SetFormat`, else the live
-    /// producer's, else the idle format.
-    pub(crate) fn advertised(&self) -> VideoFormat {
-        if let Some(preferred) = self.state().preferred {
-            return preferred;
-        }
+    /// The underlying format (live producer, else idle format) before any
+    /// explicit `SetFormat`.
+    fn underlying(&self) -> VideoFormat {
         self.transport().live_format().unwrap_or_else(|| self.camera.idle_format())
     }
 
     /// Every format offered while unconnected, the current one first.
     pub(crate) fn offered(&self) -> Vec<VideoFormat> {
-        self.camera.offered(self.advertised())
+        let preferred = self.state().preferred;
+        let underlying = self.underlying();
+        match preferred {
+            Some(preferred) => self.camera.offered(preferred, Some(underlying)),
+            None => self.camera.offered(underlying, None),
+        }
     }
 }
 
@@ -144,6 +149,7 @@ impl SourceFilter {
             camera,
             state: Mutex::new(State {
                 filter_state: State_Stopped,
+                run_epoch: 0,
                 start_time: 0,
                 run_qpc: 0,
                 clock: None,
@@ -254,6 +260,7 @@ impl IMediaFilterRaw_Impl for SourceFilter_Impl {
             let mut state = self.shared.state();
             state.start_time = start;
             state.run_qpc = crate::win::now_100ns();
+            state.run_epoch = state.run_epoch.wrapping_add(1);
             state.filter_state = State_Running;
             if let Some(worker) = &state.worker {
                 worker.wake();

@@ -138,10 +138,17 @@ impl OutputPin_Impl {
     }
 }
 
-/// The offered format a consumer type builds on: the one with its pixel
-/// format. `None` for pixel formats this camera does not offer.
+/// The offered format a consumer type matches: pixel format, dimensions, and
+/// frame rate (an unspecified interval of `0` matches the current rate for
+/// that pixel format; non-zero intervals allow ±1 unit of 100 ns rounding).
+/// `None` for formats this camera does not offer.
 fn base_for<'a>(offered: &'a [VideoFormat], parsed: &Parsed) -> Option<&'a VideoFormat> {
-    offered.iter().find(|format| format.pixel_format == parsed.pixel_format)
+    offered.iter().find(|format| {
+        format.pixel_format == parsed.pixel_format
+            && format.width == parsed.width
+            && format.height == parsed.height
+            && (parsed.interval_100ns == 0 || format.frame_rate.interval_100ns().is_some_and(|interval| (parsed.interval_100ns - interval as i64).abs() <= 1))
+    })
 }
 
 /// Deep-copies a caller media type when it fully specifies a format we can
@@ -289,9 +296,20 @@ impl IPin_Impl for OutputPin_Impl {
         guard_hr(|| {
             // SAFETY: COM passes null or a valid media type.
             let Some(parsed) = (unsafe { parse(pmt) }) else { return S_FALSE };
-            match &self.shared.state().connection {
-                Some(connection) if !parsed.matches(&connection.format) => S_FALSE,
-                _ => S_OK,
+            // Release the state lock before `offered()` acquires it again.
+            let connected = self.shared.state().connection.as_ref().map(|c| c.format);
+            match connected {
+                Some(format) => {
+                    if parsed.matches(&format) {
+                        S_OK
+                    } else {
+                        S_FALSE
+                    }
+                }
+                None => {
+                    let offered = self.shared.offered();
+                    if base_for(&offered, &parsed).is_some() { S_OK } else { S_FALSE }
+                }
             }
         })
     }
@@ -330,14 +348,17 @@ impl IAMStreamConfig_Impl for OutputPin_Impl {
             }
             // SAFETY: COM passes a valid media type.
             let parsed = unsafe { parse(pmt) }.ok_or(windows_core::Error::from(VFW_E_INVALIDMEDIATYPE))?;
+            if let Some(connected) = self.shared.state().connection.as_ref().map(|c| c.format) {
+                return if parsed.matches(&connected) { Ok(()) } else { Err(VFW_E_ALREADY_CONNECTED.into()) };
+            }
             let offered = self.shared.offered();
             let base = *base_for(&offered, &parsed).ok_or(windows_core::Error::from(VFW_E_INVALIDMEDIATYPE))?;
+            let format = parsed.to_format(&base);
+            format.validate().map_err(|_| windows_core::Error::from(VFW_E_INVALIDMEDIATYPE))?;
             let mut state = self.shared.state();
             if let Some(connection) = &state.connection {
                 return if parsed.matches(&connection.format) { Ok(()) } else { Err(VFW_E_ALREADY_CONNECTED.into()) };
             }
-            let format = parsed.to_format(&base);
-            format.validate().map_err(|_| windows_core::Error::from(VFW_E_INVALIDMEDIATYPE))?;
             state.preferred = Some(format);
             Ok(())
         })

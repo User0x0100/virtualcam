@@ -53,13 +53,37 @@ impl CameraConfig {
     }
 
     /// Formats offered around `base` (the current format), all at its size:
-    /// each pixel format (`base`'s first, then the registered ones) at each
-    /// frame rate (`base`'s first, then the registered ones), so `base` leads.
-    pub(crate) fn offered(&self, base: VideoFormat) -> Vec<VideoFormat> {
-        let interval = base.frame_rate.interval_100ns();
-        let rates: Vec<FrameRate> = core::iter::once(base.frame_rate).chain(self.frame_rates.iter().copied().filter(|rate| rate.interval_100ns() != interval)).collect();
-        let pixels = core::iter::once(base.pixel_format).chain(self.pixel_formats.iter().copied().filter(|format| *format != base.pixel_format));
+    /// each pixel format (`base`'s first, then `fallback`'s if given, then the
+    /// registered ones) at each frame rate (`base`'s first, then `fallback`'s
+    /// if given, then the registered ones), so `base` leads while an explicit
+    /// `SetFormat` still lets callers switch back to the underlying format.
+    pub(crate) fn offered(&self, base: VideoFormat, fallback: Option<VideoFormat>) -> Vec<VideoFormat> {
+        let mut rates = vec![base.frame_rate];
+        let mut push_rate = |rate: FrameRate| {
+            let interval = rate.interval_100ns();
+            if !rates.iter().any(|existing| existing.interval_100ns() == interval) {
+                rates.push(rate);
+            }
+        };
+        if let Some(fallback) = fallback {
+            push_rate(fallback.frame_rate);
+        }
+        for rate in &self.frame_rates {
+            push_rate(*rate);
+        }
+        let mut pixels = vec![base.pixel_format];
+        if let Some(fallback) = fallback
+            && !pixels.contains(&fallback.pixel_format)
+        {
+            pixels.push(fallback.pixel_format);
+        }
+        for pixel in &self.pixel_formats {
+            if !pixels.contains(pixel) {
+                pixels.push(*pixel);
+            }
+        }
         pixels
+            .into_iter()
             .flat_map(|pixel| {
                 rates.iter().map(move |rate| {
                     let color = if pixel == base.pixel_format { base.color } else { crate::media_type::inherited_color(pixel, base.height, &base) };
@@ -87,7 +111,7 @@ mod tests {
             frame_rates: vec![FrameRate::fps(60)],
         };
         let base = VideoFormat::new(PixelFormat::Nv12, 1280, 720, FrameRate::fps(30)).with_color(ColorSpace::BT709_FULL);
-        let offered = config.offered(base);
+        let offered = config.offered(base, None);
         let color_of = |pixel| offered.iter().find(|f| f.pixel_format == pixel).expect("offered").color;
         assert_eq!(color_of(PixelFormat::Nv12), ColorSpace::BT709_FULL);
         assert_eq!(color_of(PixelFormat::Yuy2), ColorSpace::BT709_FULL);

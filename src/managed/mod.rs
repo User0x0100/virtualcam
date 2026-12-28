@@ -421,7 +421,9 @@ impl ManagedCameraManager {
     }
 
     /// Opens a producer session with the camera's registered format (the
-    /// Media Foundation default format or the DirectShow default format).
+    /// Media Foundation default format, or for DirectShow the registered
+    /// default format, else the user's last published format, else NV12
+    /// 640x480@30 — matching the idle source).
     pub fn open_registered(&self, id: ManagedCameraId) -> Result<VirtualCamera> {
         imp::open(self, id, None)
     }
@@ -472,7 +474,7 @@ mod imp {
 
     use super::metadata::CameraRecord;
     #[cfg(feature = "directshow")]
-    use super::metadata::history_path;
+    use super::metadata::{history_path, last_format};
     use super::*;
     #[cfg(feature = "directshow")]
     use crate::CameraType;
@@ -709,7 +711,7 @@ mod imp {
         match record.backend {
             #[cfg(feature = "directshow")]
             ManagedBackend::DirectShow => {
-                let format = format.or(record.format).unwrap_or_else(|| VideoFormat::new(PixelFormat::Nv12, 640, 480, FrameRate::fps(30)));
+                let format = format.or(record.format).or_else(|| last_format(id)).unwrap_or_else(|| VideoFormat::new(PixelFormat::Nv12, 640, 480, FrameRate::fps(30)));
                 VirtualCamera::open_managed_dshow(id, format.validate()?)
             }
             #[cfg(feature = "media-foundation")]

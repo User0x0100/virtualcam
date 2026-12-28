@@ -79,6 +79,17 @@ fn stopped(stop: &Handle) -> bool {
     unsafe { WaitForSingleObject(stop.0, 0) == WAIT_OBJECT_0 }
 }
 
+/// Bounded interruptible backoff after an allocator failure so a broken
+/// downstream allocator never spins a core. Returns `true` when stopped.
+fn backoff_or_stop(shared: &Shared, stop: &Handle, wake: &Handle) -> bool {
+    if stopped(stop) || shared.state().filter_state == State_Stopped {
+        return true;
+    }
+    let handles: [HANDLE; 2] = [stop.0, wake.0];
+    // SAFETY: Two live event handles.
+    unsafe { WaitForMultipleObjects(&handles, false, 10) == WAIT_OBJECT_0 }
+}
+
 /// Waits for the shared delivery deadline, a new frame, or a state change.
 /// `None` stops the worker; `Some(false)` rechecks the filter state.
 fn wait_for_delivery(shared: &Shared, format: &VideoFormat, stop: &Handle, wake: &Handle, timer: &Handle, delivery: &mut Delivery, interval: u64) -> Option<bool> {
@@ -125,24 +136,31 @@ fn run(shared: &Shared, stop: &Handle, wake: &Handle, timer: &Handle) {
     let full_range = format.color.is_full_range(format.pixel_format);
     let mut delivery = Delivery::default();
     let mut discontinuity = true;
-    let mut downstream_refused = false;
+    let mut refused_epoch: Option<u64> = None;
+    let mut active_epoch: Option<u64> = None;
 
     while !stopped(stop) {
-        let (filter_state, start_time, run_qpc, clock) = {
+        let (filter_state, run_epoch, start_time, run_qpc, clock) = {
             let state = shared.state();
-            (state.filter_state, state.start_time, state.run_qpc, state.clock.as_ref().map(|c| c.0.clone()))
+            (state.filter_state, state.run_epoch, state.start_time, state.run_qpc, state.clock.as_ref().map(|c| c.0.clone()))
         };
         if filter_state == State_Stopped {
             return;
         }
-        if filter_state != State_Running || downstream_refused {
-            // Paused (or downstream stopped accepting): deliver nothing.
+        if filter_state != State_Running || refused_epoch == Some(run_epoch) {
+            // Paused (or downstream stopped accepting this run): deliver nothing.
             let handles: [HANDLE; 2] = [stop.0, wake.0];
             // SAFETY: Two live event handles.
             unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
             delivery = Delivery::default();
             discontinuity = true;
+            active_epoch = None;
             continue;
+        }
+        if active_epoch != Some(run_epoch) {
+            delivery = Delivery::default();
+            discontinuity = true;
+            active_epoch = Some(run_epoch);
         }
 
         match wait_for_delivery(shared, &format, stop, wake, timer, &mut delivery, interval) {
@@ -154,15 +172,28 @@ fn run(shared: &Shared, stop: &Handle, wake: &Handle, timer: &Handle) {
         let mut sample: Option<IMediaSample> = None;
         // SAFETY: Valid allocator; blocks until a buffer is free or decommit.
         if unsafe { allocator.GetBuffer(&mut sample, None, None, 0) }.is_err() {
-            if stopped(stop) {
+            if backoff_or_stop(shared, stop, wake) {
                 return;
             }
             continue;
         }
-        let Some(sample) = sample else { continue };
+        let Some(sample) = sample else {
+            if backoff_or_stop(shared, stop, wake) {
+                return;
+            }
+            continue;
+        };
         // SAFETY: Valid sample from our committed allocator.
-        let (Ok(pointer), size) = (unsafe { sample.GetPointer() }, unsafe { sample.GetSize() }) else { continue };
+        let (Ok(pointer), size) = (unsafe { sample.GetPointer() }, unsafe { sample.GetSize() }) else {
+            if backoff_or_stop(shared, stop, wake) {
+                return;
+            }
+            continue;
+        };
         if pointer.is_null() || size < 0 || (size as usize) < layout.size() {
+            if backoff_or_stop(shared, stop, wake) {
+                return;
+            }
             continue;
         }
         // SAFETY: The allocator buffer spans `size` writable bytes while we hold the sample.
@@ -193,7 +224,7 @@ fn run(shared: &Shared, stop: &Handle, wake: &Handle, timer: &Handle) {
         // SAFETY: Valid interfaces for the duration of the call.
         let hr = unsafe { (Interface::vtable(&input).Receive)(input.as_raw(), sample.as_raw()) };
         if hr != S_OK {
-            downstream_refused = true;
+            refused_epoch = Some(run_epoch);
         }
     }
 }

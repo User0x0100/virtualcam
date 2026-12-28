@@ -119,15 +119,18 @@ impl TransportSlot {
     }
 
     /// The attached producer's newest frame as `(ring generation, sequence)`
-    /// (sequence 0 before its first frame), or `None` without a producer.
-    /// Every producer session gets a fresh ring whose sequences restart at 1,
-    /// so a frame is identified by both.
-    pub(crate) fn latest_frame(&self) -> Option<(u64, u64)> {
-        self.lock().as_ref().map(|attached| (attached.reader.generation(), attached.reader.latest_sequence()))
+    /// (sequence 0 before its first frame) when it writes `want`, or `None`
+    /// without a matching producer. Every producer session gets a fresh ring
+    /// whose sequences restart at 1, so a frame is identified by both.
+    pub(crate) fn latest_frame(&self, want: VideoFormat) -> Option<(u64, u64)> {
+        self.lock()
+            .as_ref()
+            .filter(|attached| attached.format.format() == want)
+            .map(|attached| (attached.reader.generation(), attached.reader.latest_sequence()))
     }
 
-    pub(crate) fn frame_event(&self) -> Option<Arc<Handle>> {
-        self.lock().as_ref().map(|attached| Arc::clone(&attached.frame_event))
+    pub(crate) fn frame_event(&self, want: VideoFormat) -> Option<Arc<Handle>> {
+        self.lock().as_ref().filter(|attached| attached.format.format() == want).map(|attached| Arc::clone(&attached.frame_event))
     }
 
     pub(crate) fn wake(&self) {

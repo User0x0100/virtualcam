@@ -41,6 +41,14 @@ pub(crate) fn history_path(id: ManagedCameraId) -> String {
     format!("{HISTORY_KEY}\\{id}")
 }
 
+/// Decodes the last format a producer published for `id` (DirectShow idle mode).
+#[cfg(feature = "directshow")]
+pub(crate) fn last_format(id: ManagedCameraId) -> Option<VideoFormat> {
+    let key = Key::open(Hive::CurrentUser, &history_path(id)).ok()??;
+    let bytes = key.get_binary(values::LAST_FORMAT).ok()??;
+    WireVideoFormat::from_bytes(&bytes).and_then(WireVideoFormat::decode).ok().filter(|format| format.validate().is_ok())
+}
+
 pub(crate) fn decode_backend(code: u32) -> Option<ManagedBackend> {
     match code {
         #[cfg(feature = "directshow")]

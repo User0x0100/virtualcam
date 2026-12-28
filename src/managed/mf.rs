@@ -539,10 +539,12 @@ mod tests {
             assert_eq!(read(&reader), expected, "a YUY2 frame is never delivered as NV12");
             samples += 1;
         }
+        let elapsed = started.elapsed();
         drop((camera, reader));
         // SAFETY: Valid source; the reader may already have shut it down.
         let _ = unsafe { source.Shutdown() };
-        assert!(samples <= 12, "{samples} black samples from one producer frame in {:?}", started.elapsed());
+        assert!((4..=12).contains(&samples), "{samples} black samples from one mismatched producer frame in {elapsed:?}");
+        assert!(elapsed < Duration::from_millis(600), "mismatched black delivery stalled instead of pacing at 30 FPS: {elapsed:?}");
     }
 
     /// A consumer that reads as fast as it can gets the producer's frames

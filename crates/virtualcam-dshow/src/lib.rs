@@ -264,7 +264,12 @@ mod tests {
     }
 
     #[windows_core::implement(windows::Win32::Media::DirectShow::IPin, windows::Win32::Media::DirectShow::IMemInputPin)]
-    struct MockReceiver;
+    #[derive(Default)]
+    struct MockReceiver {
+        received: std::sync::Arc<AtomicUsize>,
+        refuse: std::sync::Arc<core::sync::atomic::AtomicBool>,
+        refused: std::sync::Arc<AtomicUsize>,
+    }
 
     impl windows::Win32::Media::DirectShow::IPin_Impl for MockReceiver_Impl {
         fn Connect(&self, _preceivepin: windows_core::Ref<IPin>, _pmt: *const AM_MEDIA_TYPE) -> windows_core::Result<()> {
@@ -325,6 +330,11 @@ mod tests {
             Err(windows::Win32::Foundation::E_NOTIMPL.into())
         }
         fn Receive(&self, _psample: windows_core::Ref<windows::Win32::Media::DirectShow::IMediaSample>) -> windows_core::Result<()> {
+            if self.refuse.load(Ordering::SeqCst) {
+                self.refused.fetch_add(1, Ordering::SeqCst);
+                return Err(S_FALSE.into());
+            }
+            self.received.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
         fn ReceiveMultiple(&self, _psamples: *const Option<windows::Win32::Media::DirectShow::IMediaSample>, _nsamples: i32) -> windows_core::Result<i32> {
@@ -358,7 +368,7 @@ mod tests {
         // SAFETY: Valid filter; pin name is NUL-terminated.
         let pin: IPin = unsafe { filter.FindPin(windows_core::w!("Capture")) }.expect("capture pin");
         let config: IAMStreamConfig = pin.cast().expect("IAMStreamConfig");
-        let receiver: IPin = MockReceiver.into();
+        let receiver: IPin = MockReceiver::default().into();
         let request_name = DshowNames::for_camera(id).request;
         let read_request = || {
             let view = crate::win::ReadView::open(&request_name).expect("request view");
@@ -440,5 +450,151 @@ mod tests {
         assert_eq!((parsed_preferred.header, parsed_preferred.color), (Header::VideoInfo2, Some(ColorSpace::BT601)));
         // SAFETY: Null clears the preferred format.
         unsafe { config.SetFormat(core::ptr::null()) }.expect("clear preferred");
+    }
+
+    #[test]
+    fn unconnected_negotiation_checks_offered_pixel_format_size_and_rate() {
+        use windows::Win32::Media::DirectShow::{VFW_E_ALREADY_CONNECTED, VFW_E_INVALIDMEDIATYPE, VFW_E_NO_ACCEPTABLE_TYPES};
+        use windows::Win32::Media::MediaFoundation::VIDEOINFOHEADER;
+
+        let _com_guard = COM_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // SAFETY: Test thread joins the MTA.
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let id = virtualcam_protocol::CameraId::from_u128(0x7E57_0002_0000_4000_8000_0000_0000_0000 | u128::from(std::process::id()));
+        let default = VideoFormat::new(PixelFormat::Nv12, 1280, 720, FrameRate::fps(30));
+        let _record = write_record(id, default);
+        let clsid = GUID::from_u128(id.to_u128());
+
+        let mut factory: *mut c_void = core::ptr::null_mut();
+        // SAFETY: Valid pointers for the export.
+        assert_eq!(unsafe { DllGetClassObject(&clsid, &IClassFactory::IID, &mut factory) }, S_OK);
+        // SAFETY: The export returned one owned IClassFactory reference.
+        let factory = unsafe { IClassFactory::from_raw(factory) };
+        // SAFETY: Valid factory.
+        let filter: IBaseFilter = unsafe { factory.CreateInstance(None) }.expect("create filter");
+        // SAFETY: Valid filter; pin name is NUL-terminated.
+        let pin: IPin = unsafe { filter.FindPin(windows_core::w!("Capture")) }.expect("capture pin");
+        let config: IAMStreamConfig = pin.cast().expect("IAMStreamConfig");
+        let receiver: IPin = MockReceiver::default().into();
+
+        // Record offers NV12, UYVY, RGB24 at 1280x720 @ 30, 25, 60 FPS.
+        let unoffered_cases = [
+            VideoFormat::new(PixelFormat::Bgra32, 1280, 720, FrameRate::fps(30)),
+            VideoFormat::new(PixelFormat::Nv12, 640, 480, FrameRate::fps(30)),
+            VideoFormat::new(PixelFormat::Nv12, 1280, 720, FrameRate::fps(15)),
+        ];
+        for format in unoffered_cases {
+            let mt = MediaType::new(&format, Header::VideoInfo2).expect("build");
+            // SAFETY: Valid owned media type and peer pin.
+            unsafe {
+                assert_eq!(pin.QueryAccept(&mt.0), S_FALSE, "QueryAccept must reject {format}");
+                assert_eq!(config.SetFormat(&mt.0).map_err(|e| e.code()), Err(VFW_E_INVALIDMEDIATYPE), "SetFormat must reject {format}");
+                assert_eq!(pin.Connect(&receiver, Some(&mt.0)).map_err(|e| e.code()), Err(VFW_E_NO_ACCEPTABLE_TYPES), "Connect must reject {format}");
+            }
+        }
+
+        // Offered pixel format and rate are accepted, and switching directly back
+        // to the underlying default rate (30 FPS, not repeated in frame_rates) works
+        // without needing SetFormat(null) first.
+        let offered_alt = MediaType::new(&VideoFormat::new(PixelFormat::Uyvy, 1280, 720, FrameRate::fps(60)), Header::VideoInfo2).expect("build");
+        let default_mt = MediaType::new(&default, Header::VideoInfo2).expect("build");
+        // SAFETY: Valid owned media types.
+        unsafe {
+            assert_eq!(pin.QueryAccept(&offered_alt.0), S_OK);
+            config.SetFormat(&offered_alt.0).expect("accept offered format and rate");
+            assert_eq!(pin.QueryAccept(&default_mt.0), S_OK);
+            config.SetFormat(&default_mt.0).expect("switch back to underlying default format and rate");
+            config.SetFormat(core::ptr::null()).expect("clear preferred");
+        }
+
+        // Unspecified AvgTimePerFrame (0) matches the offered pixel format and size;
+        // once connected, SetFormat with a differing size or rate reports VFW_E_ALREADY_CONNECTED.
+        let mut unspecified_rate = MediaType::new(&default, Header::VideoInfo).expect("build");
+        // SAFETY: Owned VIDEOINFOHEADER block.
+        unsafe { (*unspecified_rate.0.pbFormat.cast::<VIDEOINFOHEADER>()).AvgTimePerFrame = 0 };
+        let other_size = MediaType::new(&VideoFormat::new(PixelFormat::Nv12, 640, 480, FrameRate::fps(30)), Header::VideoInfo2).expect("build");
+        // SAFETY: Valid owned media types and peer pin.
+        unsafe {
+            assert_eq!(pin.QueryAccept(&unspecified_rate.0), S_OK);
+            pin.Connect(&receiver, Some(&unspecified_rate.0)).expect("connect with unspecified interval");
+            assert_eq!(config.SetFormat(&other_size.0).map_err(|e| e.code()), Err(VFW_E_ALREADY_CONNECTED));
+            pin.Disconnect().expect("disconnect");
+        }
+    }
+
+    #[test]
+    fn receive_refusal_stops_current_run_and_resumes_after_pause_and_run() {
+        use core::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        let _com_guard = COM_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // SAFETY: Test thread joins the MTA.
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let id = virtualcam_protocol::CameraId::from_u128(0x7E57_0003_0000_4000_8000_0000_0000_0000 | u128::from(std::process::id()));
+        let default = VideoFormat::new(PixelFormat::Nv12, 64, 48, FrameRate::fps(60));
+        let _record = write_record(id, default);
+        let clsid = GUID::from_u128(id.to_u128());
+
+        let mut factory: *mut c_void = core::ptr::null_mut();
+        // SAFETY: Valid pointers for the export.
+        assert_eq!(unsafe { DllGetClassObject(&clsid, &IClassFactory::IID, &mut factory) }, S_OK);
+        // SAFETY: The export returned one owned IClassFactory reference.
+        let factory = unsafe { IClassFactory::from_raw(factory) };
+        // SAFETY: Valid factory.
+        let filter: IBaseFilter = unsafe { factory.CreateInstance(None) }.expect("create filter");
+        // SAFETY: Valid filter; pin name is NUL-terminated.
+        let pin: IPin = unsafe { filter.FindPin(windows_core::w!("Capture")) }.expect("capture pin");
+
+        let received = Arc::new(AtomicUsize::new(0));
+        let refuse = Arc::new(AtomicBool::new(false));
+        let refused = Arc::new(AtomicUsize::new(0));
+        let receiver: IPin = MockReceiver {
+            received: Arc::clone(&received),
+            refuse: Arc::clone(&refuse),
+            refused: Arc::clone(&refused),
+        }
+        .into();
+        let mt = MediaType::new(&default, Header::VideoInfo2).expect("build");
+
+        let wait_counter = |counter: &AtomicUsize, target: usize, label: &str| {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while counter.load(Ordering::SeqCst) < target {
+                assert!(Instant::now() < deadline, "timed out waiting for {target} {label} (got {})", counter.load(Ordering::SeqCst));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+
+        // SAFETY: Valid filter, pin, and owned media type.
+        unsafe {
+            pin.Connect(&receiver, Some(&mt.0)).expect("connect");
+            filter.Run(0).expect("run");
+        }
+        wait_counter(&received, 2, "samples");
+
+        // Downstream returns S_FALSE: delivery stops after that single refusal
+        // and stays latched for the remainder of this run.
+        refuse.store(true, Ordering::SeqCst);
+        wait_counter(&refused, 1, "refusal");
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(refused.load(Ordering::SeqCst), 1, "worker must not keep calling Receive after S_FALSE");
+        refuse.store(false, Ordering::SeqCst);
+        let stopped_at = received.load(Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(received.load(Ordering::SeqCst), stopped_at, "refusal must stay latched for the current run");
+
+        // Pause -> Run starts a new run epoch and resumes delivery without requiring Stop.
+        // SAFETY: Valid filter.
+        unsafe {
+            filter.Pause().expect("pause");
+            filter.Run(0).expect("resume");
+        }
+        wait_counter(&received, stopped_at + 2, "resumed samples");
+
+        // SAFETY: Valid filter and pin.
+        unsafe {
+            filter.Stop().expect("stop");
+            pin.Disconnect().expect("disconnect");
+        }
     }
 }
